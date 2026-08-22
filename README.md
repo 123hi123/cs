@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/123hi123/cs/main/install.sh | bash
 | `cs off` | 還原目前 profile 的變更，回到未套用狀態 |
 | `cs update` | 檢查 GitHub release，有新版就自動下載更新自己 |
 
-第一次執行會請你確認 `settings.json` 的路徑（預設 `~/.claude/settings.json`，可自行輸入其他路徑）。
+第一次執行會請你確認 `settings.json` 的路徑（預設 `~/.claude/settings.json`，可自行輸入其他路徑），接著會問要不要把**目前的 env 設定存成一個具名 profile**（直接 Enter 跳過）——存了之後隨時可以一鍵切回這個原始狀態。
 
 ## 安裝時的名稱衝突偵測
 

@@ -174,7 +174,69 @@ fn ensure_init(cfg: &mut Config) -> Result<()> {
         }
         cfg.settings_path = Some(path.clone());
         cfg.save()?;
-        println!("✔ 已記住路徑: {}\n", path.display());
+        println!("✔ 已記住路徑: {}", path.display());
+        offer_snapshot(cfg, &path)?;
+        println!();
+        return Ok(());
+    }
+}
+
+/// 首次設定時，把目前 settings.json 的 env 存成一個具名 profile 當基準
+fn offer_snapshot(cfg: &mut Config, path: &std::path::Path) -> Result<()> {
+    let settings = match switcher::load_settings(path) {
+        Ok(s) => s,
+        Err(_) => return Ok(()),
+    };
+    let env = match settings.get("env") {
+        Some(serde_json::Value::Object(m)) if !m.is_empty() => m,
+        _ => return Ok(()),
+    };
+    println!(
+        "要把目前 settings.json 的 env 設定（{} 項）存成 profile 嗎？之後隨時可切回這個狀態。",
+        env.len()
+    );
+    println!("輸入名稱（直接 Enter 跳過）:");
+    loop {
+        print!("> ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let name = line.trim();
+        if name.is_empty() {
+            println!("（略過）");
+            return Ok(());
+        }
+        if let Err(e) = validate_name_rules(name) {
+            println!("✘ {e}");
+            continue;
+        }
+        if cfg.profiles.contains_key(name) {
+            println!("✘ '{name}' 已存在，換個名稱");
+            continue;
+        }
+        let mut profile = config::Profile::new();
+        for (k, v) in env {
+            match v {
+                serde_json::Value::String(s) => {
+                    profile.insert(k.clone(), s.clone());
+                }
+                serde_json::Value::Number(n) => {
+                    profile.insert(k.clone(), n.to_string());
+                }
+                serde_json::Value::Bool(b) => {
+                    profile.insert(k.clone(), b.to_string());
+                }
+                _ => println!("  （略過非純量值：{k}）"),
+            }
+        }
+        let count = profile.len();
+        cfg.profiles.insert(name.to_string(), profile);
+        // 目前檔案內容就是這個 profile 的狀態，標記為使用中（沒有蓋掉任何鍵）
+        cfg.active = Some(name.to_string());
+        cfg.save()?;
+        println!("✔ 已把目前設定存成 profile '{name}'（{count} 項），並標記為使用中");
         return Ok(());
     }
 }
