@@ -2,13 +2,16 @@ mod config;
 mod parser;
 mod switcher;
 mod tui;
+mod update;
 
 use anyhow::{bail, Context, Result};
 use config::Config;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
-pub const RESERVED: &[&str] = &["ls", "n", "d", "help", "off", "-h", "--help", "-V", "--version"];
+pub const RESERVED: &[&str] = &[
+    "ls", "n", "d", "help", "off", "update", "-h", "--help", "-V", "--version",
+];
 
 fn main() {
     if let Err(e) = run() {
@@ -29,6 +32,7 @@ fn run() -> Result<()> {
             println!("cs {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        Some("update") => return update::cmd_update(),
         _ => {}
     }
     let mut cfg = Config::load()?;
@@ -83,6 +87,7 @@ fn print_usage() {
   cs d <名稱>     刪除 profile\n\
   cs ls           列出所有 profile\n\
   cs off          還原目前 profile 的變更（回到未套用狀態）\n\
+  cs update       檢查並更新到最新版本\n\
   cs help         顯示說明\n\n\
 切換原則：只改 profile 裡提到的鍵；上一個 profile 改過的鍵會還原回原始值，\n\
 其餘設定一律不動。"

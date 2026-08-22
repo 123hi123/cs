@@ -29,6 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/123hi123/cs/main/install.sh | bash
 | `cs d <名稱>` | 刪除 profile（若使用中會先還原其變更） |
 | `cs ls` | 列出所有 profile，`●` 為使用中 |
 | `cs off` | 還原目前 profile 的變更，回到未套用狀態 |
+| `cs update` | 檢查 GitHub release，有新版就自動下載更新自己 |
 
 第一次執行會請你確認 `settings.json` 的路徑（預設 `~/.claude/settings.json`，可自行輸入其他路徑）。
 
