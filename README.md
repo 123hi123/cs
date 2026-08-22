@@ -32,6 +32,16 @@ curl -fsSL https://raw.githubusercontent.com/123hi123/cs/main/install.sh | bash
 
 第一次執行會請你確認 `settings.json` 的路徑（預設 `~/.claude/settings.json`，可自行輸入其他路徑）。
 
+## 安裝時的名稱衝突偵測
+
+安裝腳本會先掃描系統上是否已有叫 `cs` 的東西（PATH 上的其他執行檔、bash/zsh/fish 的 alias 或 function），有衝突時會詢問：
+
+1. **覆蓋** — 繼續安裝，rc 檔裡的 `cs` alias/function 自動改名為 `cs_old`（原檔備份為 `*.bak-cs-install`，原功能保留）
+2. **交給 AI agent** — 把衝突報告複製到剪貼簿（或存到 `/tmp/cs-conflict-report.txt`），貼給 AI agent 處理後再重新安裝
+3. **取消**
+
+非互動環境（CI、腳本）可用環境變數指定：`CS_ON_CONFLICT=overwrite|agent|abort`。本工具自己的舊版安裝會直接升級，不算衝突。
+
 ## 運作方式
 
 - Profile 只儲存「要改的鍵值」，存放於 `~/.config/cs/config.json`。

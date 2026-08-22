@@ -1,11 +1,149 @@
 #!/usr/bin/env bash
 # cs 安裝腳本：下載預編譯 binary 到 ~/.local/bin（x86_64 靜態編譯，任何 Linux 皆可用）
+# 安裝前會偵測 'cs' 名稱衝突（PATH 執行檔、shell alias/function），並詢問處理方式。
+# 非互動環境可用 CS_ON_CONFLICT=overwrite|agent|abort 指定。
 set -euo pipefail
 
 REPO="123hi123/cs"
 BIN_DIR="${CS_INSTALL_DIR:-$HOME/.local/bin}"
+TARGET="$BIN_DIR/cs"
 ARCH="$(uname -m)"
 
+# ── 衝突偵測 ──────────────────────────────────────────────
+conflicts=()   # 人類可讀描述
+rc_hits=()     # 含 cs 定義的 rc 檔（供自動改名）
+fish_fn=""     # fish 的 functions/cs.fish（檔名即函式名，需搬移）
+path_hits=()   # PATH 上其他 cs 執行檔
+
+# 判斷某個執行檔是不是本工具（舊版/其他位置的安裝不算衝突）
+is_our_cs() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 3 "$1" --version 2>/dev/null | grep -q '^cs '
+    else
+        "$1" --version 2>/dev/null | grep -q '^cs '
+    fi
+}
+
+seen_paths=""
+while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    case "$seen_paths" in *"|$p|"*) continue ;; esac
+    seen_paths="$seen_paths|$p|"
+    if is_our_cs "$p"; then
+        continue    # 本工具（升級或其他位置的舊安裝），不算衝突
+    fi
+    if [ "$p" = "$TARGET" ]; then
+        conflicts+=("目標路徑已有別的程式: $p")
+    else
+        conflicts+=("PATH 上的其他執行檔: $p")
+        path_hits+=("$p")
+    fi
+done < <(type -aP cs 2>/dev/null || true)
+
+rc_files=(
+    "$HOME/.bashrc" "$HOME/.bash_aliases" "$HOME/.bash_profile" "$HOME/.profile"
+    "$HOME/.zshrc" "$HOME/.zprofile"
+    "$HOME/.config/fish/config.fish"
+)
+pattern='^[[:space:]]*(alias[[:space:]]+cs=|(function[[:space:]]+)?cs[[:space:]]*\(\)|function[[:space:]]+cs([[:space:]]|$))'
+for f in "${rc_files[@]}"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r hit; do
+        conflicts+=("shell 定義: $f:$hit")
+        rc_hits+=("$f")
+    done < <(grep -nE "$pattern" "$f" | cut -c1-160 || true)
+done
+if [ -f "$HOME/.config/fish/functions/cs.fish" ]; then
+    fish_fn="$HOME/.config/fish/functions/cs.fish"
+    conflicts+=("fish 函式檔: $fish_fn")
+fi
+
+# ── 有衝突時詢問處理方式 ──────────────────────────────────
+if [ ${#conflicts[@]} -gt 0 ]; then
+    echo "⚠ 偵測到 'cs' 名稱衝突："
+    printf '   - %s\n' "${conflicts[@]}"
+    echo
+    choice=""
+    case "${CS_ON_CONFLICT:-ask}" in
+        overwrite) choice=1 ;;
+        agent)     choice=2 ;;
+        abort)     choice=3 ;;
+        *)
+            if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+                {
+                    echo "請選擇處理方式："
+                    echo "  [1] 覆蓋：繼續安裝，rc 檔中的 cs alias/function 自動改名為 cs_old（原檔備份為 *.bak-cs-install）"
+                    echo "  [2] 複製衝突報告給 AI agent 處理（先不安裝）"
+                    echo "  [3] 取消安裝"
+                    printf "> "
+                } > /dev/tty
+                read -r choice < /dev/tty
+            else
+                echo "非互動環境無法詢問；請設定 CS_ON_CONFLICT=overwrite|agent|abort 後重試。" >&2
+                exit 1
+            fi
+            ;;
+    esac
+
+    case "$choice" in
+        1)
+            if [ ${#rc_hits[@]} -gt 0 ]; then
+                for f in $(printf '%s\n' "${rc_hits[@]}" | sort -u); do
+                    cp "$f" "$f.bak-cs-install"
+                    sed -i \
+                        -e 's/^\([[:space:]]*\)alias[[:space:]]\{1,\}cs=/\1alias cs_old=/' \
+                        -e 's/^\([[:space:]]*\)cs[[:space:]]*()/\1cs_old()/' \
+                        -e 's/^\([[:space:]]*\)function[[:space:]]\{1,\}cs[[:space:]]*()/\1function cs_old()/' \
+                        -e 's/^\([[:space:]]*\)function[[:space:]]\{1,\}cs\([[:space:]]*\)$/\1function cs_old\2/' \
+                        "$f"
+                    echo "✔ 已把 $f 裡的 cs 改名為 cs_old（備份：$f.bak-cs-install）"
+                done
+                echo "  （已開啟的終端請執行 unset -f cs 或開新終端）"
+            fi
+            if [ -n "$fish_fn" ]; then
+                sed 's/function[[:space:]]\{1,\}cs\b/function cs_old/' "$fish_fn" \
+                    > "${fish_fn%/*}/cs_old.fish"
+                mv "$fish_fn" "$fish_fn.bak-cs-install"
+                echo "✔ 已把 fish 函式改名為 cs_old（原檔備份：$fish_fn.bak-cs-install）"
+            fi
+            ;;
+        2)
+            report="我正在安裝 cs（Claude Code settings.json profile 切換器，https://github.com/$REPO），目標路徑 $TARGET，但偵測到既有的 'cs' 名稱衝突：
+$(printf ' - %s\n' "${conflicts[@]}")
+請幫我處理這些衝突：把既有的 alias / shell function / 執行檔改名（保留原功能）或移除，讓 'cs' 指向新工具，處理完後重新執行：
+curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | bash"
+            echo
+            echo "──── 衝突報告（貼給 AI agent）────"
+            echo "$report"
+            echo "──────────────────────────────────"
+            copied=""
+            if command -v wl-copy >/dev/null 2>&1; then
+                printf '%s' "$report" | wl-copy && copied="wl-copy"
+            elif command -v xclip >/dev/null 2>&1; then
+                printf '%s' "$report" | xclip -selection clipboard && copied="xclip"
+            elif command -v xsel >/dev/null 2>&1; then
+                printf '%s' "$report" | xsel -ib && copied="xsel"
+            elif command -v pbcopy >/dev/null 2>&1; then
+                printf '%s' "$report" | pbcopy && copied="pbcopy"
+            fi
+            if [ -n "$copied" ]; then
+                echo "✔ 報告已複製到剪貼簿（$copied），直接貼給 AI agent 即可。"
+            else
+                echo "$report" > /tmp/cs-conflict-report.txt
+                echo "✔ 報告已存到 /tmp/cs-conflict-report.txt（找不到剪貼簿工具）。"
+            fi
+            echo "本次不安裝。處理完衝突後請重新執行安裝指令。"
+            exit 0
+            ;;
+        *)
+            echo "已取消安裝。"
+            exit 1
+            ;;
+    esac
+    echo
+fi
+
+# ── 下載安裝 ──────────────────────────────────────────────
 mkdir -p "$BIN_DIR"
 
 if [ "$ARCH" = "x86_64" ]; then
@@ -13,7 +151,7 @@ if [ "$ARCH" = "x86_64" ]; then
     echo "下載 $URL ..."
     curl -fsSL "$URL" -o "$BIN_DIR/cs.tmp"
     chmod +x "$BIN_DIR/cs.tmp"
-    mv "$BIN_DIR/cs.tmp" "$BIN_DIR/cs"
+    mv "$BIN_DIR/cs.tmp" "$TARGET"
 elif command -v cargo >/dev/null 2>&1; then
     echo "非 x86_64（$ARCH），改用 cargo 從原始碼編譯..."
     cargo install --git "https://github.com/$REPO" --root "${BIN_DIR%/bin}" cs
@@ -23,7 +161,7 @@ else
     exit 1
 fi
 
-echo "✔ 已安裝 cs 到 $BIN_DIR/cs"
+echo "✔ 已安裝 cs 到 $TARGET"
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
@@ -32,5 +170,13 @@ case ":$PATH:" in
         echo "    export PATH=\"$BIN_DIR:\$PATH\""
         ;;
 esac
+
+# 安裝後確認 PATH 上會執行到的是新工具
+if [ ${#path_hits[@]} -gt 0 ]; then
+    winner="$(type -aP cs 2>/dev/null | head -1 || true)"
+    if [ -n "$winner" ] && [ "$winner" != "$TARGET" ]; then
+        echo "⚠ PATH 中 $winner 仍會優先於 $TARGET，請調整 PATH 順序或移除該檔案。"
+    fi
+fi
 
 echo "執行 cs 開始使用（第一次會請你確認 settings.json 路徑）"
