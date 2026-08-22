@@ -1,0 +1,143 @@
+use crate::config::{atomic_write, Config};
+use anyhow::{bail, Context, Result};
+use indexmap::IndexMap;
+use serde_json::{Map, Value};
+use std::path::Path;
+
+pub struct SwitchReport {
+    /// 這次套用的鍵值
+    pub set: Vec<(String, String)>,
+    /// 上一個 profile 改過、這次還原回原始值的鍵
+    pub reverted: Vec<String>,
+}
+
+pub fn load_settings(path: &Path) -> Result<Map<String, Value>> {
+    if !path.exists() {
+        return Ok(Map::new());
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("無法讀取 {}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let v: Value = serde_json::from_str(&text)
+        .with_context(|| format!("{} 不是有效的 JSON", path.display()))?;
+    match v {
+        Value::Object(m) => Ok(m),
+        _ => bail!("{} 的頂層不是 JSON 物件", path.display()),
+    }
+}
+
+fn save_settings(path: &Path, settings: Map<String, Value>) -> Result<()> {
+    let text = serde_json::to_string_pretty(&Value::Object(settings))? + "\n";
+    atomic_write(path, &text)
+}
+
+fn env_mut(settings: &mut Map<String, Value>) -> Result<&mut Map<String, Value>> {
+    if !settings.contains_key("env") {
+        settings.insert("env".to_string(), Value::Object(Map::new()));
+    }
+    match settings.get_mut("env") {
+        Some(Value::Object(m)) => Ok(m),
+        _ => bail!("settings.json 裡的 \"env\" 不是物件"),
+    }
+}
+
+/// 切換 profile：
+/// 1. 讀取當下的 settings.json（保留使用者平常自己改的所有設定）
+/// 2. 把上一個 profile 蓋掉的鍵還原回套用前的原始值（原本不存在的就移除）
+/// 3. 套用新 profile 的鍵，並記下套用前的原始值供下次還原
+pub fn apply_profile(cfg: &mut Config, name: &str) -> Result<SwitchReport> {
+    // 鎖住整段 read-modify-write，並在鎖內重讀最新狀態，避免多個 cs 行程互相覆蓋
+    let _lock = crate::config::acquire_lock()?;
+    reload_locked(cfg)?;
+    let profile = cfg
+        .profiles
+        .get(name)
+        .cloned()
+        .with_context(|| format!("找不到 profile '{name}'"))?;
+    let path = cfg
+        .settings_path
+        .clone()
+        .context("尚未設定 settings.json 路徑，請先執行 cs")?;
+
+    let mut settings = load_settings(&path)?;
+    let env = env_mut(&mut settings)?;
+
+    let mut reverted = Vec::new();
+    for (k, orig) in cfg.applied.clone() {
+        if orig.is_null() {
+            env.shift_remove(&k);
+        } else {
+            env.insert(k.clone(), orig);
+        }
+        if !profile.contains_key(&k) {
+            reverted.push(k);
+        }
+    }
+
+    let mut set = Vec::new();
+    let mut applied = IndexMap::new();
+    for (k, v) in &profile {
+        let orig = env.get(k).cloned().unwrap_or(Value::Null);
+        applied.insert(k.clone(), orig);
+        env.insert(k.clone(), Value::String(v.clone()));
+        set.push((k.clone(), v.clone()));
+    }
+
+    // 兩段式提交：先把「舊 applied ∪ 新 applied」存進 config（兩者對共同鍵記錄的
+    // 原始值相同），再寫 settings。任一步失敗，config 裡的 applied 都足以由
+    // cs off / 下次切換完整還原，不會有鍵洩漏。
+    let mut merged = cfg.applied.clone();
+    for (k, v) in &applied {
+        if !merged.contains_key(k) {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    cfg.applied = merged;
+    cfg.active = Some(name.to_string());
+    cfg.save()?;
+    save_settings(&path, settings)?;
+    // 成功後收斂為只含新 profile 的鍵；此步失敗不影響還原正確性（merged 還原冪等）
+    cfg.applied = applied;
+    cfg.save()?;
+    Ok(SwitchReport { set, reverted })
+}
+
+/// 在持有鎖的情況下重讀 config，避免使用啟動時載入的過期狀態
+fn reload_locked(cfg: &mut Config) -> Result<()> {
+    *cfg = Config::load()?;
+    Ok(())
+}
+
+/// 還原目前 profile 的所有變更，回到未套用任何 profile 的狀態
+pub fn revert_active(cfg: &mut Config) -> Result<Vec<String>> {
+    let _lock = crate::config::acquire_lock()?;
+    reload_locked(cfg)?;
+    if cfg.applied.is_empty() {
+        cfg.active = None;
+        cfg.save()?;
+        return Ok(Vec::new());
+    }
+    let path = cfg
+        .settings_path
+        .clone()
+        .context("尚未設定 settings.json 路徑，請先執行 cs")?;
+
+    let mut settings = load_settings(&path)?;
+    let env = env_mut(&mut settings)?;
+    let mut reverted = Vec::new();
+    for (k, orig) in cfg.applied.clone() {
+        if orig.is_null() {
+            env.shift_remove(&k);
+        } else {
+            env.insert(k.clone(), orig);
+        }
+        reverted.push(k);
+    }
+    save_settings(&path, settings)?;
+    cfg.applied = IndexMap::new();
+    cfg.active = None;
+    cfg.save()?;
+    Ok(reverted)
+}

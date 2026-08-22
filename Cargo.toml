@@ -1,0 +1,23 @@
+[package]
+name = "cs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Claude Code settings.json profile 切換器"
+license = "MIT"
+repository = "https://github.com/123hi123/cs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+dirs = "5"
+ratatui = "0.29"
+crossterm = "0.28"
+tui-textarea = "0.7"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
