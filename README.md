@@ -27,6 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/123hi123/cs/main/install.sh | bash
 | `cs <名稱>` | 直接切換到指定 profile |
 | `cs n <名稱>` | 建立新 profile（開啟貼上介面：Ctrl+S 解析預覽 → Enter 儲存） |
 | `cs d <名稱>` | 刪除 profile（若使用中會先還原其變更） |
+| `cs r <原名稱> <新名稱>` | 重新命名 profile（新名稱與現有 profile 衝突時取消） |
 | `cs ls` | 列出所有 profile，`●` 為使用中 |
 | `cs off` | 還原目前 profile 的變更，回到未套用狀態 |
 | `cs update` | 檢查 GitHub release，有新版就自動下載更新自己 |

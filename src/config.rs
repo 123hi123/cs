@@ -50,6 +50,18 @@ impl Config {
         let text = serde_json::to_string_pretty(self)? + "\n";
         atomic_write(&p, &text)
     }
+
+    /// 取鎖 → 重讀最新 config → 套用變更 → 存檔，回傳更新後的 Config。
+    /// 對 config 的 read-modify-write 都必須走這裡（或自行取鎖後重讀），
+    /// 否則會以行程啟動時的過期快照覆蓋其他 cs 行程剛寫入的變更。
+    /// mutate 回傳 Err 時不存檔。注意：mutate 內不可再呼叫會取鎖的函式（flock 不可重入）。
+    pub fn update<T>(mutate: impl FnOnce(&mut Config) -> Result<T>) -> Result<(Config, T)> {
+        let _lock = acquire_lock()?;
+        let mut cfg = Config::load()?;
+        let val = mutate(&mut cfg)?;
+        cfg.save()?;
+        Ok((cfg, val))
+    }
 }
 
 /// 先寫入暫存檔再 rename，避免寫到一半壞掉。

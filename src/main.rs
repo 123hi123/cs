@@ -10,7 +10,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 pub const RESERVED: &[&str] = &[
-    "ls", "n", "d", "help", "off", "update", "-h", "--help", "-V", "--version",
+    "ls", "n", "d", "r", "help", "off", "update", "-h", "--help", "-V", "--version",
 ];
 
 fn main() {
@@ -57,6 +57,23 @@ fn run() -> Result<()> {
                 .context("用法: cs d <名稱>")?;
             cmd_delete(&mut cfg, &name)
         }
+        Some("r") => {
+            let (old, new) = match (args.get(1), args.get(2)) {
+                (Some(o), Some(n)) => (o.clone(), n.clone()),
+                _ => {
+                    // v0.4.0 起 'r' 成為保留字：舊版建立、名為 r 的 profile 給脫困指引
+                    if cfg.profiles.contains_key("r") {
+                        bail!(
+                            "用法: cs r <原名稱> <新名稱>\n\
+                             偵測到名為 'r' 的 profile：'r' 已成為改名指令，無法再用 `cs r` 切換它。\n\
+                             可用 `cs r r <新名稱>` 將它改名，或執行 cs 在 TUI 中切換。"
+                        );
+                    }
+                    bail!("用法: cs r <原名稱> <新名稱>");
+                }
+            };
+            cmd_rename(&mut cfg, &old, &new)
+        }
         Some("off") => {
             ensure_init(&mut cfg)?;
             let reverted = switcher::revert_active(&mut cfg)?;
@@ -85,6 +102,7 @@ fn print_usage() {
   cs <名稱>       切換到指定 profile\n\
   cs n <名稱>     建立新 profile（開啟貼上介面）\n\
   cs d <名稱>     刪除 profile\n\
+  cs r <原名稱> <新名稱>  重新命名 profile（新名稱與現有 profile 衝突時取消）\n\
   cs ls           列出所有 profile\n\
   cs off          還原目前 profile 的變更（回到未套用狀態）\n\
   cs update       檢查並更新到最新版本\n\
@@ -321,9 +339,38 @@ fn cmd_delete(cfg: &mut Config, name: &str) -> Result<()> {
             println!("  還原 {k}");
         }
     }
-    cfg.profiles.shift_remove(name);
-    cfg.save()?;
-    println!("✔ 已刪除 profile '{name}'");
+    // 鎖內重讀後再刪：y/N 提示期間其他 cs 行程可能已改動 config
+    let (updated, removed) = Config::update(|c| Ok(c.profiles.shift_remove(name).is_some()))?;
+    *cfg = updated;
+    if removed {
+        println!("✔ 已刪除 profile '{name}'");
+    } else {
+        println!("profile '{name}' 已不存在（可能已被其他 cs 行程移除或改名）");
+    }
+    Ok(())
+}
+
+fn cmd_rename(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
+    let (updated, ()) = Config::update(|c| {
+        if !c.profiles.contains_key(old) {
+            bail!("找不到 profile '{old}'（cs ls 可列出全部）");
+        }
+        if old == new {
+            bail!("新名稱與原名稱相同");
+        }
+        validate_new_name(c, new)?;
+        // 原地換 key，保留 profile 在清單中的位置
+        c.profiles = std::mem::take(&mut c.profiles)
+            .into_iter()
+            .map(|(k, v)| if k == old { (new.to_string(), v) } else { (k, v) })
+            .collect();
+        if c.active.as_deref() == Some(old) {
+            c.active = Some(new.to_string());
+        }
+        Ok(())
+    })?;
+    *cfg = updated;
+    println!("✔ 已將 profile '{old}' 改名為 '{new}'");
     Ok(())
 }
 

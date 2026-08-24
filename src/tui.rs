@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::parser::{self, Parsed};
 use crate::switcher;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers,
@@ -194,10 +194,15 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     }
                 }
                 if ok {
-                    app.cfg.profiles.shift_remove(&name);
-                    match app.cfg.save() {
-                        Ok(()) => {
-                            app.status = Some((format!("✔ 已刪除 profile '{name}'"), false))
+                    // 鎖內重讀後再刪：app.cfg 是 TUI 開啟時的快照，期間其他 cs 行程可能已改動 config
+                    match Config::update(|c| Ok(c.profiles.shift_remove(&name).is_some())) {
+                        Ok((cfg, removed)) => {
+                            app.cfg = cfg;
+                            app.status = Some(if removed {
+                                (format!("✔ 已刪除 profile '{name}'"), false)
+                            } else {
+                                (format!("profile '{name}' 已不存在（可能已被其他 cs 行程移除或改名）"), true)
+                            });
                         }
                         Err(e) => app.status = Some((format!("✘ {e:#}"), true)),
                     }
@@ -232,9 +237,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 if parsed.entries.is_empty() {
                     app.screen = Screen::Preview { name, ta, parsed };
                 } else {
-                    app.cfg.profiles.insert(name.clone(), parsed.entries.clone());
-                    match app.cfg.save() {
-                        Ok(()) => {
+                    // 鎖內重讀後再存：名稱可能在編輯期間被其他 cs 行程佔用
+                    let res = Config::update(|c| {
+                        if c.profiles.contains_key(&name) {
+                            bail!("'{name}' 已存在（剛被其他 cs 行程建立），換個名稱");
+                        }
+                        c.profiles.insert(name.clone(), parsed.entries.clone());
+                        Ok(())
+                    });
+                    match res {
+                        Ok((cfg, ())) => {
+                            app.cfg = cfg;
                             let msg = format!(
                                 "✔ 已建立 profile '{name}'（{} 項）",
                                 parsed.entries.len()
