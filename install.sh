@@ -59,20 +59,23 @@ if [ -f "$HOME/.config/fish/functions/cs.fish" ]; then
 fi
 
 # ── 有衝突時詢問處理方式 ──────────────────────────────────
+refresh_shell=0   # 互動選「覆蓋」後，結尾自動把目前終端換成新的互動 shell
 if [ ${#conflicts[@]} -gt 0 ]; then
     echo "⚠ 偵測到 'cs' 名稱衝突："
     printf '   - %s\n' "${conflicts[@]}"
     echo
     choice=""
+    asked_tty=0
     case "${CS_ON_CONFLICT:-ask}" in
         overwrite) choice=1 ;;
         agent)     choice=2 ;;
         abort)     choice=3 ;;
         *)
             if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+                asked_tty=1
                 {
                     echo "請選擇處理方式："
-                    echo "  [1] 覆蓋：繼續安裝，rc 檔中的 cs alias/function 自動改名為 cs_old（原檔備份為 *.bak-cs-install）"
+                    echo "  [1] 覆蓋：繼續安裝，rc 檔中的 cs alias/function 自動改名為 cs_old（原檔備份為 *.bak-cs-install），完成後自動重新載入目前的 shell"
                     echo "  [2] 複製衝突報告給 AI agent 處理（先不安裝）"
                     echo "  [3] 取消安裝"
                     printf "> "
@@ -87,6 +90,11 @@ if [ ${#conflicts[@]} -gt 0 ]; then
 
     case "$choice" in
         1)
+            # 只在互動選擇時自動刷新 shell；CS_ON_CONFLICT=overwrite 的腳本／CI
+            # 情境不能被 exec 成互動 shell 卡住
+            if [ "$asked_tty" = 1 ]; then
+                refresh_shell=1
+            fi
             if [ ${#rc_hits[@]} -gt 0 ]; then
                 for f in $(printf '%s\n' "${rc_hits[@]}" | sort -u); do
                     cp "$f" "$f.bak-cs-install"
@@ -98,7 +106,9 @@ if [ ${#conflicts[@]} -gt 0 ]; then
                         "$f"
                     echo "✔ 已把 $f 裡的 cs 改名為 cs_old（備份：$f.bak-cs-install）"
                 done
-                echo "  （已開啟的終端請執行 unset -f cs 或開新終端）"
+                if [ "$refresh_shell" != 1 ]; then
+                    echo "  （已開啟的終端請執行 unalias cs 或 unset -f cs，或開新終端）"
+                fi
             fi
             if [ -n "$fish_fn" ]; then
                 sed 's/function[[:space:]]\{1,\}cs\b/function cs_old/' "$fish_fn" \
@@ -180,3 +190,45 @@ if [ ${#path_hits[@]} -gt 0 ]; then
 fi
 
 echo "執行 cs 開始使用（第一次會請你確認 settings.json 路徑）"
+
+# ── 覆蓋後自動刷新目前的終端 ──────────────────────────────
+# 互動選「覆蓋」時，目前終端的 shell 記憶體裡仍載著改名前的 cs alias/function
+# （或舊的 command hash）。啟動一個接在 /dev/tty 上的新互動 shell，使用者不用
+# 開新終端就能用 cs。只在下列條件全部成立時才做，否則退回手動提示：
+#   1. 新 shell 裡 cs 真的會解析到剛裝的 binary（BIN_DIR 在 PATH、沒有其他 cs 優先）
+#   2. 父行程就是這個終端的互動 shell 本人（session leader 且是已知 shell）——
+#      從 wrapper 腳本、sudo、自動化工具呼叫時刷新只會擋住後續流程或開錯身分的 shell
+if [ "$refresh_shell" = 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    can_refresh=1
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) ;;
+        *) can_refresh=0 ;;
+    esac
+    if [ "$(type -aP cs 2>/dev/null | head -1 || true)" != "$TARGET" ]; then
+        can_refresh=0
+    fi
+    parent_comm="$(ps -o comm= -p "$PPID" 2>/dev/null | sed 's/^-//' || true)"
+    parent_stat="$(ps -o stat= -p "$PPID" 2>/dev/null || true)"
+    sh_bin=""
+    case "$parent_comm" in
+        bash|zsh|fish|ksh) sh_bin="$(command -v "$parent_comm" 2>/dev/null || true)" ;;
+    esac
+    case "$parent_stat" in
+        *s*) ;;    # 小寫 s = session leader（終端的互動 shell）
+        *) can_refresh=0 ;;
+    esac
+    if [ -z "$sh_bin" ] || [ ! -x "$sh_bin" ]; then
+        can_refresh=0
+    fi
+    if [ "$can_refresh" = 1 ]; then
+        echo "→ 重新載入 shell（$sh_bin）中，這個終端可直接使用 cs；exit 會回到原本的位置"
+        rc=0
+        "$sh_bin" -i < /dev/tty > /dev/tty 2> /dev/tty || rc=$?
+        # 只有啟動失敗（126/127）才提示；使用者在新 shell 裡的退出碼不代表安裝失敗
+        if [ "$rc" = 126 ] || [ "$rc" = 127 ]; then
+            echo "⚠ 無法啟動 $sh_bin，請開新終端後使用 cs"
+        fi
+        exit 0
+    fi
+    echo "（已開啟的終端請執行 unalias cs 或 unset -f cs，或開新終端後使用 cs）"
+fi

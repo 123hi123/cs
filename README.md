@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/123hi123/cs/main/install.sh | bash
 
 安裝腳本會先掃描系統上是否已有叫 `cs` 的東西（PATH 上的其他執行檔、bash/zsh/fish 的 alias 或 function），有衝突時會詢問：
 
-1. **覆蓋** — 繼續安裝，rc 檔裡的 `cs` alias/function 自動改名為 `cs_old`（原檔備份為 `*.bak-cs-install`，原功能保留）
+1. **覆蓋** — 繼續安裝，rc 檔裡的 `cs` alias/function 自動改名為 `cs_old`（原檔備份為 `*.bak-cs-install`，原功能保留）；安裝完成後會自動重新載入目前終端的 shell，不用開新終端就能直接使用 `cs`（僅在互動安裝、且確認 `cs` 已能正確解析到新 binary 時；從腳本或 sudo 呼叫不會觸發，改印手動提示）
 2. **交給 AI agent** — 把衝突報告複製到剪貼簿（或存到 `/tmp/cs-conflict-report.txt`），貼給 AI agent 處理後再重新安裝
 3. **取消**
 
