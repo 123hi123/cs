@@ -16,10 +16,19 @@ pub struct Conflict {
 
 const MODEL_KEYS: &[&str] = &[
     "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_MODEL",
     "ANTHROPIC_SMALL_FAST_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+];
+
+const PROVIDER_FLAGS: &[&str] = &[
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
 struct Rule {
@@ -54,28 +63,33 @@ const RULES: &[Rule] = &[
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_BASE_URL",
         ],
-        leftovers: &["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"],
-        reason: "殘留的 {k} 會改走 Bedrock/Vertex，profile 的 API 設定會被忽略",
+        leftovers: PROVIDER_FLAGS,
+        reason: "殘留的 {k} 會改走該雲端供應商，profile 的 API 設定會被忽略",
     },
     Rule {
-        triggers: &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
+        triggers: &["ANTHROPIC_BASE_URL"],
         leftovers: &["CLAUDE_CODE_OAUTH_TOKEN"],
-        reason: "殘留的 OAuth token 可能蓋過 {t} 的認證，或被送往第三方端點",
-    },
-    Rule {
-        triggers: &["ANTHROPIC_AUTH_TOKEN"],
-        leftovers: &["ANTHROPIC_API_KEY"],
-        reason: "與 {t} 同時存在時採用哪個取決於內部優先序，容易連錯",
+        reason: "殘留的 OAuth token 可能被當作憑證送往 profile 指向的第三方端點",
     },
     Rule {
         triggers: &["ANTHROPIC_API_KEY"],
         leftovers: &["ANTHROPIC_AUTH_TOKEN"],
-        reason: "與 {t} 同時存在時採用哪個取決於內部優先序，容易連錯",
+        reason: "ANTHROPIC_AUTH_TOKEN 優先序高於 {t}，殘留時會用它認證而非 profile 設的 key",
+    },
+    Rule {
+        triggers: &["ANTHROPIC_AUTH_TOKEN"],
+        leftovers: &["ANTHROPIC_API_KEY"],
+        reason: "殘留的 {k} 雖優先序較低，但會在移除 {t} 後接手認證，容易連錯",
     },
     Rule {
         triggers: &["ANTHROPIC_BASE_URL"],
         leftovers: MODEL_KEYS,
         reason: "殘留的模型名稱可能不適用於 profile 指向的新端點",
+    },
+    Rule {
+        triggers: PROVIDER_FLAGS,
+        leftovers: PROVIDER_FLAGS,
+        reason: "多個雲端供應商旗標同時存在時只有一個生效，殘留的 {k} 可能蓋過 {t}",
     },
 ];
 
@@ -214,6 +228,15 @@ mod tests {
         let p = profile(&[("CLAUDE_CODE_OAUTH_TOKEN", "sk-x")]);
         let e = env(&[("ANTHROPIC_BASE_URL", "http://10.0.0.5:1")]);
         assert_eq!(find(&p, &e).len(), 1);
+    }
+
+    #[test]
+    fn provider_flags_mutually_exclusive() {
+        let p = profile(&[("CLAUDE_CODE_USE_BEDROCK", "1")]);
+        let e = env(&[("CLAUDE_CODE_USE_VERTEX", "1")]);
+        let c = find(&p, &e);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "CLAUDE_CODE_USE_VERTEX");
     }
 
     #[test]
