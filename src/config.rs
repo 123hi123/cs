@@ -20,6 +20,9 @@ pub struct Config {
     pub applied: IndexMap<String, Value>,
     #[serde(default)]
     pub profiles: IndexMap<String, Profile>,
+    /// profile → 衝突鍵的遮蔽決定（true=套用時暫時移除該鍵，false=保留不再詢問）
+    #[serde(default)]
+    pub masks: IndexMap<String, IndexMap<String, bool>>,
 }
 
 impl Config {

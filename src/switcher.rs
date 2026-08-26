@@ -9,6 +9,8 @@ pub struct SwitchReport {
     pub set: Vec<(String, String)>,
     /// 上一個 profile 改過、這次還原回原始值的鍵
     pub reverted: Vec<String>,
+    /// 依使用者的遮蔽決定暫時移除的殘留衝突鍵（切走時會還原）
+    pub masked: Vec<String>,
 }
 
 pub fn load_settings(path: &Path) -> Result<Map<String, Value>> {
@@ -85,6 +87,21 @@ pub fn apply_profile(cfg: &mut Config, name: &str) -> Result<SwitchReport> {
         set.push((k.clone(), v.clone()));
     }
 
+    // 使用者決定遮蔽的殘留衝突鍵：暫時移除並記進 applied，切走或 cs off 時會還原
+    let mut masked = Vec::new();
+    if let Some(decisions) = cfg.masks.get(name) {
+        for (k, mask) in decisions.clone() {
+            if !mask || profile.contains_key(&k) {
+                continue;
+            }
+            if let Some(orig) = env.get(&k).cloned() {
+                applied.insert(k.clone(), orig);
+                env.shift_remove(&k);
+                masked.push(k);
+            }
+        }
+    }
+
     // 兩段式提交：先把「舊 applied ∪ 新 applied」存進 config（兩者對共同鍵記錄的
     // 原始值相同），再寫 settings。任一步失敗，config 裡的 applied 都足以由
     // cs off / 下次切換完整還原，不會有鍵洩漏。
@@ -101,7 +118,84 @@ pub fn apply_profile(cfg: &mut Config, name: &str) -> Result<SwitchReport> {
     // 成功後收斂為只含新 profile 的鍵；此步失敗不影響還原正確性（merged 還原冪等）
     cfg.applied = applied;
     cfg.save()?;
-    Ok(SwitchReport { set, reverted })
+    Ok(SwitchReport {
+        set,
+        reverted,
+        masked,
+    })
+}
+
+/// cs u <name> 的差異報告
+pub struct UpdateReport {
+    pub added: Vec<(String, String)>,
+    pub changed: Vec<(String, String, String)>,
+    pub removed: Vec<(String, String)>,
+    pub skipped: Vec<String>,
+}
+
+/// cs u <name>：把 profile 更換成 settings.json env 的目前完整內容（重新快照）。
+/// 之後套用該 profile 就會重現「現在」的 env 狀態。
+pub fn update_profile_from_env(cfg: &mut Config, name: &str) -> Result<UpdateReport> {
+    let path = cfg
+        .settings_path
+        .clone()
+        .context("尚未設定 settings.json 路徑，請先執行 cs")?;
+    let settings = load_settings(&path)?;
+    let env = match settings.get("env") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => Map::new(),
+    };
+    if env.values().all(|v| v.is_null() || v.is_object() || v.is_array()) {
+        bail!("settings.json 的 env 目前沒有可儲存的設定，取消更新（避免把 profile 清空）");
+    }
+    let (updated, report) = Config::update(|c| {
+        let profile = c
+            .profiles
+            .get_mut(name)
+            .with_context(|| format!("找不到 profile '{name}'（cs ls 可列出全部）"))?;
+        let mut fresh: IndexMap<String, String> = IndexMap::new();
+        let mut skipped = Vec::new();
+        for (k, v) in &env {
+            match v {
+                Value::String(s) => {
+                    fresh.insert(k.clone(), s.clone());
+                }
+                Value::Number(n) => {
+                    fresh.insert(k.clone(), n.to_string());
+                }
+                Value::Bool(b) => {
+                    fresh.insert(k.clone(), b.to_string());
+                }
+                _ => skipped.push(k.clone()),
+            }
+        }
+        let mut report = UpdateReport {
+            added: Vec::new(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            skipped,
+        };
+        for (k, v) in &fresh {
+            match profile.get(k) {
+                None => report.added.push((k.clone(), v.clone())),
+                Some(old) if old != v => {
+                    report.changed.push((k.clone(), old.clone(), v.clone()))
+                }
+                _ => {}
+            }
+        }
+        for (k, v) in profile.iter() {
+            if !fresh.contains_key(k) {
+                report.removed.push((k.clone(), v.clone()));
+            }
+        }
+        *profile = fresh;
+        // 若 name 是使用中的 profile：env 本來就等於新內容，不重寫 settings；
+        // applied 保留原記錄，切走時仍以套用前的原始值還原
+        Ok(report)
+    })?;
+    *cfg = updated;
+    Ok(report)
 }
 
 /// 在持有鎖的情況下重讀 config，避免使用啟動時載入的過期狀態

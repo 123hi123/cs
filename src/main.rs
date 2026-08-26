@@ -1,4 +1,6 @@
 mod config;
+mod conflicts;
+mod fuzzy;
 mod parser;
 mod switcher;
 mod tui;
@@ -10,7 +12,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 pub const RESERVED: &[&str] = &[
-    "ls", "n", "d", "r", "help", "off", "update", "-h", "--help", "-V", "--version",
+    "ls", "n", "d", "r", "u", "e", "help", "off", "update", "-h", "--help", "-V", "--version",
 ];
 
 fn main() {
@@ -55,7 +57,34 @@ fn run() -> Result<()> {
                 .get(1)
                 .cloned()
                 .context("用法: cs d <名稱>")?;
+            let name = fuzzy::resolve_exact_if_scripted(&cfg, &name)?;
             cmd_delete(&mut cfg, &name)
+        }
+        Some("u") => {
+            let query = args
+                .get(1)
+                .cloned()
+                .context("用法: cs u <名稱>（把該 profile 更新成目前 env 的內容）")?;
+            ensure_init(&mut cfg)?;
+            let name = fuzzy::resolve_exact_if_scripted(&cfg, &query)?;
+            // 模糊匹配到別的名稱時先確認再覆寫（cs u 會整個重寫 profile 內容）
+            if name != query {
+                print!("要把 profile '{name}' 更新成目前 env 的內容嗎？(y/N) ");
+                io::stdout().flush()?;
+                if !ask_yes()? {
+                    println!("已取消");
+                    return Ok(());
+                }
+            }
+            cmd_update_profile(&mut cfg, &name)
+        }
+        Some("e") => {
+            let name = args
+                .get(1)
+                .cloned()
+                .context("用法: cs e <名稱>（開啟編輯介面修改 profile）")?;
+            let name = fuzzy::resolve(&cfg, &name)?;
+            tui::run_edit(cfg, name)
         }
         Some("r") => {
             let (old, new) = match (args.get(1), args.get(2)) {
@@ -89,7 +118,8 @@ fn run() -> Result<()> {
         }
         Some(name) => {
             ensure_init(&mut cfg)?;
-            cmd_switch(&mut cfg, name)
+            let name = fuzzy::resolve(&cfg, name)?;
+            cmd_switch(&mut cfg, &name)
         }
     }
 }
@@ -99,8 +129,10 @@ fn print_usage() {
         "cs — Claude Code settings.json profile 切換器\n\n\
 用法:\n\
   cs              開啟 TUI（選擇並切換 profile）\n\
-  cs <名稱>       切換到指定 profile\n\
+  cs <名稱>       切換到指定 profile（支援模糊搜尋，如 cs wk → work）\n\
   cs n <名稱>     建立新 profile（開啟貼上介面）\n\
+  cs e <名稱>     編輯 profile（開啟編輯介面，改完預覽再儲存）\n\
+  cs u <名稱>     把 profile 更新成目前 settings.json env 的內容\n\
   cs d <名稱>     刪除 profile\n\
   cs r <原名稱> <新名稱>  重新命名 profile（新名稱與現有 profile 衝突時取消）\n\
   cs ls           列出所有 profile\n\
@@ -108,7 +140,8 @@ fn print_usage() {
   cs update       檢查並更新到最新版本\n\
   cs help         顯示說明\n\n\
 切換原則：只改 profile 裡提到的鍵；上一個 profile 改過的鍵會還原回原始值，\n\
-其餘設定一律不動。"
+其餘設定一律不動。切換時若偵測到殘留的衝突鍵（如舊的 ANTHROPIC_BASE_URL\n\
+對上新設的 CLAUDE_CODE_OAUTH_TOKEN），會詢問是否暫時遮蔽，切走時自動還原。"
     );
 }
 
@@ -305,6 +338,7 @@ fn cmd_switch(cfg: &mut Config, name: &str) -> Result<()> {
     if !cfg.profiles.contains_key(name) {
         bail!("找不到 profile '{name}'（cs ls 可列出全部；cs n {name} 可建立）");
     }
+    ask_conflicts(cfg, name)?;
     let report = switcher::apply_profile(cfg, name)?;
     println!("✔ 已切換至 {name}");
     for k in &report.reverted {
@@ -312,6 +346,70 @@ fn cmd_switch(cfg: &mut Config, name: &str) -> Result<()> {
     }
     for (k, v) in &report.set {
         println!("  設定 {k} = {}", mask_value(k, v));
+    }
+    for k in &report.masked {
+        println!("  遮蔽 {k}（切走時自動還原）");
+    }
+    Ok(())
+}
+
+/// 切換前偵測殘留衝突鍵，逐一詢問是否遮蔽；決定會記住，之後切換直接沿用。
+/// 非互動環境不詢問（預設保留、不遮蔽，也不記住決定）。
+fn ask_conflicts(cfg: &mut Config, name: &str) -> Result<()> {
+    let pending = conflicts::plan_unresolved(cfg, name)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        eprintln!("⚠ 偵測到 {} 個殘留衝突鍵（非互動環境，先保留不遮蔽）：", pending.len());
+        for c in &pending {
+            eprintln!("  {} — {}", c.key, c.reason);
+        }
+        return Ok(());
+    }
+    println!("⚠ 切換到 '{name}' 後，settings.json 會殘留與它衝突的設定：");
+    let mut decisions: Vec<(String, bool)> = Vec::new();
+    for c in &pending {
+        println!();
+        println!("  {} = {}", c.key, c.display_value);
+        println!("  衝突：{}（profile 內含 {}）", c.reason, c.trigger);
+        print!("  要遮蔽它嗎？遮蔽=套用時暫時移除，切走自動還原 (Y/n) ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        let ans = line.trim().to_ascii_lowercase();
+        decisions.push((c.key.clone(), ans != "n" && ans != "no"));
+    }
+    let (updated, ()) = Config::update(|c| {
+        let m = c.masks.entry(name.to_string()).or_default();
+        for (k, mask) in &decisions {
+            m.insert(k.clone(), *mask);
+        }
+        Ok(())
+    })?;
+    *cfg = updated;
+    println!("（已記住選擇，之後切換不再詢問；要改變決定可編輯 ~/.config/cs/config.json 的 masks 區塊）");
+    Ok(())
+}
+
+fn cmd_update_profile(cfg: &mut Config, name: &str) -> Result<()> {
+    let r = switcher::update_profile_from_env(cfg, name)?;
+    let n = cfg.profiles.get(name).map(|p| p.len()).unwrap_or(0);
+    println!("✔ 已把 profile '{name}' 更新成目前 env 的內容（{n} 項）");
+    for (k, v) in &r.added {
+        println!("  新增 {k} = {}", mask_value(k, v));
+    }
+    for (k, old, new) in &r.changed {
+        println!("  更新 {k} = {} → {}", mask_value(k, old), mask_value(k, new));
+    }
+    for (k, _) in &r.removed {
+        println!("  移除 {k}");
+    }
+    for k in &r.skipped {
+        println!("  （略過非純量值：{k}）");
+    }
+    if r.added.is_empty() && r.changed.is_empty() && r.removed.is_empty() {
+        println!("  （內容無變化）");
     }
     Ok(())
 }
@@ -340,7 +438,10 @@ fn cmd_delete(cfg: &mut Config, name: &str) -> Result<()> {
         }
     }
     // 鎖內重讀後再刪：y/N 提示期間其他 cs 行程可能已改動 config
-    let (updated, removed) = Config::update(|c| Ok(c.profiles.shift_remove(name).is_some()))?;
+    let (updated, removed) = Config::update(|c| {
+        c.masks.shift_remove(name);
+        Ok(c.profiles.shift_remove(name).is_some())
+    })?;
     *cfg = updated;
     if removed {
         println!("✔ 已刪除 profile '{name}'");
@@ -366,6 +467,9 @@ fn cmd_rename(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
             .collect();
         if c.active.as_deref() == Some(old) {
             c.active = Some(new.to_string());
+        }
+        if let Some(m) = c.masks.shift_remove(old) {
+            c.masks.insert(new.to_string(), m);
         }
         Ok(())
     })?;

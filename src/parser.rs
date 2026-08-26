@@ -235,9 +235,9 @@ mod tests {
 
     #[test]
     fn parses_export_lines() {
-        let p = parse("export ANTHROPIC_BASE_URL=\"http://192.168.1.203:8317\"\nexport ANTHROPIC_AUTH_TOKEN=\"joe\"");
-        assert_eq!(p.entries["ANTHROPIC_BASE_URL"], "http://192.168.1.203:8317");
-        assert_eq!(p.entries["ANTHROPIC_AUTH_TOKEN"], "joe");
+        let p = parse("export ANTHROPIC_BASE_URL=\"http://10.0.0.5:8317\"\nexport ANTHROPIC_AUTH_TOKEN=\"tok\"");
+        assert_eq!(p.entries["ANTHROPIC_BASE_URL"], "http://10.0.0.5:8317");
+        assert_eq!(p.entries["ANTHROPIC_AUTH_TOKEN"], "tok");
         assert!(p.warnings.is_empty());
     }
 

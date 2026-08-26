@@ -1,0 +1,33 @@
+name: release
+
+# 推 v* tag 時自動編譯 Linux (musl 靜態) 與 Windows binary，附到該 tag 的 release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release --target x86_64-unknown-linux-musl
+      - run: cp target/x86_64-unknown-linux-musl/release/cs cs-x86_64-linux
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: cs-x86_64-linux
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - run: copy target\release\cs.exe cs-x86_64-windows.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: cs-x86_64-windows.exe

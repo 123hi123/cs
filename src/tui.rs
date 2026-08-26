@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::conflicts::{self, Conflict};
 use crate::parser::{self, Parsed};
 use crate::switcher;
 use anyhow::{bail, Result};
@@ -19,8 +20,12 @@ enum Screen {
     Main,
     NameInput { buf: String, err: Option<String> },
     ConfirmDelete { name: String },
-    Paste { name: String, ta: TextArea<'static> },
-    Preview { name: String, ta: TextArea<'static>, parsed: Parsed },
+    Paste { name: String, ta: TextArea<'static>, editing: bool },
+    Preview { name: String, ta: TextArea<'static>, parsed: Parsed, editing: bool },
+    /// 切換前的殘留衝突逐鍵詢問；decisions 與 pending 等長依序累積
+    ConflictAsk { name: String, pending: Vec<Conflict>, decisions: Vec<bool> },
+    /// TUI 內建的模糊過濾切換（/ 鍵）
+    Filter { buf: String },
 }
 
 struct App {
@@ -62,6 +67,32 @@ pub fn run_new(cfg: Config, name: String) -> Result<()> {
         screen: Screen::Paste {
             name,
             ta: new_textarea(),
+            editing: false,
+        },
+        standalone: true,
+        status: None,
+        quit: false,
+        exit_msg: None,
+    };
+    if let Some(msg) = run(app)? {
+        println!("{msg}");
+    }
+    Ok(())
+}
+
+/// cs e <name>：帶入現有內容的編輯介面
+pub fn run_edit(cfg: Config, name: String) -> Result<()> {
+    let Some(profile) = cfg.profiles.get(&name) else {
+        anyhow::bail!("找不到 profile '{name}'（cs ls 可列出全部）");
+    };
+    let ta = edit_textarea(&name, profile);
+    let app = App {
+        cfg,
+        selected: 0,
+        screen: Screen::Paste {
+            name,
+            ta,
+            editing: true,
         },
         standalone: true,
         status: None,
@@ -77,6 +108,17 @@ pub fn run_new(cfg: Config, name: String) -> Result<()> {
 fn new_textarea() -> TextArea<'static> {
     let mut ta = TextArea::default();
     ta.set_block(Block::bordered().title(" 貼上內容（可多行、可混貼不同格式） "));
+    ta.set_cursor_line_style(Style::default());
+    ta
+}
+
+fn edit_textarea(name: &str, profile: &crate::config::Profile) -> TextArea<'static> {
+    let lines: Vec<String> = profile
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let mut ta = TextArea::new(lines);
+    ta.set_block(Block::bordered().title(format!(" 編輯 {name}（KEY=value，一行一項，可增刪改） ")));
     ta.set_cursor_line_style(Style::default());
     ta
 }
@@ -168,6 +210,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                             app.screen = Screen::Paste {
                                 name: buf,
                                 ta: new_textarea(),
+                                editing: false,
                             }
                         }
                     }
@@ -195,7 +238,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 }
                 if ok {
                     // 鎖內重讀後再刪：app.cfg 是 TUI 開啟時的快照，期間其他 cs 行程可能已改動 config
-                    match Config::update(|c| Ok(c.profiles.shift_remove(&name).is_some())) {
+                    match Config::update(|c| {
+                        c.masks.shift_remove(&name);
+                        Ok(c.profiles.shift_remove(&name).is_some())
+                    }) {
                         Ok((cfg, removed)) => {
                             app.cfg = cfg;
                             app.status = Some(if removed {
@@ -214,42 +260,50 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
             _ => {}
         },
-        Screen::Paste { name, mut ta } => {
+        Screen::Paste { name, mut ta, editing } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
                 let text = ta.lines().join("\n");
                 let parsed = parser::parse(&text);
-                app.screen = Screen::Preview { name, ta, parsed };
+                app.screen = Screen::Preview { name, ta, parsed, editing };
             } else if key.code == KeyCode::Esc {
                 if app.standalone {
                     app.exit_msg = Some("已取消".to_string());
                     app.quit = true;
                 } else {
-                    app.status = Some(("已取消新增".to_string(), false));
+                    app.status = Some(("已取消".to_string(), false));
                 }
             } else {
                 app.status = None;
                 ta.input(key);
-                app.screen = Screen::Paste { name, ta };
+                app.screen = Screen::Paste { name, ta, editing };
             }
         }
-        Screen::Preview { name, ta, parsed } => match key.code {
+        Screen::Preview { name, ta, parsed, editing } => match key.code {
             KeyCode::Enter | KeyCode::Char('y') => {
                 if parsed.entries.is_empty() {
-                    app.screen = Screen::Preview { name, ta, parsed };
+                    app.screen = Screen::Preview { name, ta, parsed, editing };
                 } else {
-                    // 鎖內重讀後再存：名稱可能在編輯期間被其他 cs 行程佔用
+                    // 鎖內重讀後再存：名稱可能在編輯期間被其他 cs 行程佔用/移除
                     let res = Config::update(|c| {
-                        if c.profiles.contains_key(&name) {
-                            bail!("'{name}' 已存在（剛被其他 cs 行程建立），換個名稱");
+                        if editing {
+                            let Some(p) = c.profiles.get_mut(&name) else {
+                                bail!("'{name}' 已不存在（可能被其他 cs 行程移除或改名）");
+                            };
+                            *p = parsed.entries.clone();
+                        } else {
+                            if c.profiles.contains_key(&name) {
+                                bail!("'{name}' 已存在（剛被其他 cs 行程建立），換個名稱");
+                            }
+                            c.profiles.insert(name.clone(), parsed.entries.clone());
                         }
-                        c.profiles.insert(name.clone(), parsed.entries.clone());
                         Ok(())
                     });
                     match res {
                         Ok((cfg, ())) => {
                             app.cfg = cfg;
+                            let verb = if editing { "更新" } else { "建立" };
                             let msg = format!(
-                                "✔ 已建立 profile '{name}'（{} 項）",
+                                "✔ 已{verb} profile '{name}'（{} 項）",
                                 parsed.entries.len()
                             );
                             if app.standalone {
@@ -264,24 +318,126 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                         }
                         Err(e) => {
                             app.status = Some((format!("✘ {e:#}"), true));
-                            app.screen = Screen::Preview { name, ta, parsed };
+                            app.screen = Screen::Preview { name, ta, parsed, editing };
                         }
                     }
                 }
             }
-            KeyCode::Char('e') => app.screen = Screen::Paste { name, ta },
+            KeyCode::Char('e') => app.screen = Screen::Paste { name, ta, editing },
             KeyCode::Esc => {
                 if app.standalone {
                     app.exit_msg = Some("已取消".to_string());
                     app.quit = true;
                 } else {
-                    app.status = Some(("已取消新增".to_string(), false));
+                    app.status = Some(("已取消".to_string(), false));
                 }
             }
-            _ => app.screen = Screen::Preview { name, ta, parsed },
+            _ => app.screen = Screen::Preview { name, ta, parsed, editing },
+        },
+        Screen::ConflictAsk { name, pending, mut decisions } => match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter | KeyCode::Char('n')
+            | KeyCode::Char('N') => {
+                decisions.push(!matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')));
+                if decisions.len() < pending.len() {
+                    app.screen = Screen::ConflictAsk { name, pending, decisions };
+                } else {
+                    let res = Config::update(|c| {
+                        let m = c.masks.entry(name.clone()).or_default();
+                        for (conf, mask) in pending.iter().zip(&decisions) {
+                            m.insert(conf.key.clone(), *mask);
+                        }
+                        Ok(())
+                    });
+                    match res {
+                        Ok((cfg, ())) => {
+                            app.cfg = cfg;
+                            do_switch(app, &name);
+                        }
+                        Err(e) => app.status = Some((format!("✘ {e:#}"), true)),
+                    }
+                }
+            }
+            KeyCode::Esc => {
+                app.status = Some(("已取消切換".to_string(), false));
+            }
+            _ => app.screen = Screen::ConflictAsk { name, pending, decisions },
+        },
+        Screen::Filter { mut buf } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => {
+                let hits = filter_hits(&app.cfg, &buf);
+                if let Some(name) = hits.first() {
+                    let name = name.clone();
+                    if let Some(i) = app.cfg.profiles.get_index_of(&name) {
+                        app.selected = i;
+                    }
+                    start_switch(app, &name);
+                } else {
+                    app.status = Some((format!("沒有符合 '{buf}' 的 profile"), true));
+                }
+            }
+            KeyCode::Backspace => {
+                buf.pop();
+                app.screen = Screen::Filter { buf };
+            }
+            KeyCode::Char(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_' => {
+                buf.push(c);
+                app.screen = Screen::Filter { buf };
+            }
+            _ => app.screen = Screen::Filter { buf },
         },
     }
     Ok(())
+}
+
+/// 依 fuzzy 匹配強度排序的候選清單
+fn filter_hits(cfg: &Config, query: &str) -> Vec<String> {
+    if query.is_empty() {
+        return cfg.profiles.keys().cloned().collect();
+    }
+    let mut hits: Vec<(u8, String)> = cfg
+        .profiles
+        .keys()
+        .filter_map(|n| crate::fuzzy::tier(n, query).map(|t| (t, n.clone())))
+        .collect();
+    hits.sort_by_key(|(t, _)| *t);
+    hits.into_iter().map(|(_, n)| n).collect()
+}
+
+/// 切換入口：先查未決衝突，有就進入詢問畫面，沒有就直接切
+fn start_switch(app: &mut App, name: &str) {
+    match conflicts::plan_unresolved(&app.cfg, name) {
+        Ok(pending) if pending.is_empty() => do_switch(app, name),
+        Ok(pending) => {
+            app.screen = Screen::ConflictAsk {
+                name: name.to_string(),
+                pending,
+                decisions: Vec::new(),
+            };
+        }
+        Err(e) => app.status = Some((format!("✘ {e:#}"), true)),
+    }
+}
+
+fn do_switch(app: &mut App, name: &str) {
+    match switcher::apply_profile(&mut app.cfg, name) {
+        Ok(r) => {
+            let masked = if r.masked.is_empty() {
+                String::new()
+            } else {
+                format!("，遮蔽 {} 項", r.masked.len())
+            };
+            app.status = Some((
+                format!(
+                    "✔ 已切換至 {name}（設定 {} 項，還原 {} 項{masked}）",
+                    r.set.len(),
+                    r.reverted.len()
+                ),
+                false,
+            ));
+        }
+        Err(e) => app.status = Some((format!("✘ {e:#}"), true)),
+    }
 }
 
 fn handle_main(app: &mut App, key: KeyEvent) {
@@ -298,16 +454,36 @@ fn handle_main(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Enter => {
             if let Some(name) = profile_at(&app.cfg, app.selected) {
-                match switcher::apply_profile(&mut app.cfg, &name) {
+                start_switch(app, &name);
+            }
+        }
+        KeyCode::Char('/') => {
+            app.screen = Screen::Filter { buf: String::new() };
+        }
+        KeyCode::Char('e') => {
+            if let Some(name) = profile_at(&app.cfg, app.selected) {
+                let ta = edit_textarea(&name, &app.cfg.profiles[&name]);
+                app.screen = Screen::Paste {
+                    name,
+                    ta,
+                    editing: true,
+                };
+            }
+        }
+        KeyCode::Char('u') => {
+            if let Some(name) = profile_at(&app.cfg, app.selected) {
+                match switcher::update_profile_from_env(&mut app.cfg, &name) {
                     Ok(r) => {
+                        let n = app.cfg.profiles.get(&name).map(|p| p.len()).unwrap_or(0);
                         app.status = Some((
                             format!(
-                                "✔ 已切換至 {name}（設定 {} 項，還原 {} 項）",
-                                r.set.len(),
-                                r.reverted.len()
+                                "✔ 已把 '{name}' 更新成目前 env（{n} 項：+{} ~{} -{}）",
+                                r.added.len(),
+                                r.changed.len(),
+                                r.removed.len()
                             ),
                             false,
-                        ))
+                        ));
                     }
                     Err(e) => app.status = Some((format!("✘ {e:#}"), true)),
                 }
@@ -356,9 +532,82 @@ fn draw(f: &mut Frame, app: &App) {
             draw_main(f, app);
             draw_confirm_delete(f, app, name);
         }
-        Screen::Paste { name, ta } => draw_paste(f, app, name, ta),
+        Screen::Paste { name, ta, .. } => draw_paste(f, app, name, ta),
         Screen::Preview { name, parsed, .. } => draw_preview(f, app, name, parsed),
+        Screen::ConflictAsk { name, pending, decisions } => {
+            draw_main(f, app);
+            draw_conflict_ask(f, name, pending, decisions);
+        }
+        Screen::Filter { buf } => {
+            draw_main(f, app);
+            draw_filter(f, app, buf);
+        }
     }
+}
+
+fn draw_conflict_ask(f: &mut Frame, name: &str, pending: &[Conflict], decisions: &[bool]) {
+    let idx = decisions.len().min(pending.len().saturating_sub(1));
+    let c = &pending[idx];
+    let area = centered_rect(f.area(), 66, 10);
+    f.render_widget(Clear, area);
+    let lines = vec![
+        Line::from(format!("切換到 '{name}' 後會殘留衝突設定（{}/{}）", idx + 1, pending.len())),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(c.key.clone(), Style::new().yellow().bold()),
+            Span::raw(format!(" = {}", c.display_value)),
+        ]),
+        Line::from(Span::styled(
+            format!("衝突：{}", c.reason),
+            Style::new().red(),
+        )),
+        Line::from(format!("（profile 內含 {}）", c.trigger)),
+        Line::from(""),
+        Line::from(Span::styled(
+            "y/Enter 遮蔽（套用時暫時移除，切走自動還原）‧ n 保留 ‧ Esc 取消切換",
+            Style::new().dim(),
+        )),
+    ];
+    let p = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::bordered()
+                .title(" 殘留衝突 ")
+                .border_style(Style::new().yellow()),
+        );
+    f.render_widget(p, area);
+}
+
+fn draw_filter(f: &mut Frame, app: &App, buf: &str) {
+    let hits = filter_hits(&app.cfg, buf);
+    let h = (hits.len().min(8) + 4) as u16;
+    let area = centered_rect(f.area(), 46, h);
+    f.render_widget(Clear, area);
+    let mut lines = vec![Line::from(vec![
+        Span::raw("/ "),
+        Span::raw(buf.to_string()),
+        Span::styled("▏", Style::new().yellow()),
+    ])];
+    for (i, name) in hits.iter().take(8).enumerate() {
+        let style = if i == 0 {
+            Style::new().green().bold()
+        } else {
+            Style::new()
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{} {name}", if i == 0 { "▶" } else { " " }),
+            style,
+        )));
+    }
+    if hits.is_empty() {
+        lines.push(Line::from(Span::styled("（無符合）", Style::new().red())));
+    }
+    lines.push(Line::from(Span::styled(
+        "Enter 切換到第一個 ‧ Esc 取消",
+        Style::new().dim(),
+    )));
+    let p = Paragraph::new(lines).block(Block::bordered().title(" 模糊搜尋 "));
+    f.render_widget(p, area);
 }
 
 fn draw_main(f: &mut Frame, app: &App) {
@@ -469,7 +718,7 @@ fn draw_main(f: &mut Frame, app: &App) {
                 Style::new().green()
             },
         )),
-        None => Line::from(" Enter 套用 ‧ n 新增 ‧ d 刪除 ‧ r 還原 ‧ q 離開"),
+        None => Line::from(" Enter 套用 ‧ / 搜尋 ‧ n 新增 ‧ e 編輯 ‧ u 更新自 env ‧ d 刪除 ‧ r 還原 ‧ q 離開"),
     };
     f.render_widget(Paragraph::new(footer), chunks[2]);
 }
