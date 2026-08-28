@@ -189,6 +189,33 @@ if [ ${#path_hits[@]} -gt 0 ]; then
     fi
 fi
 
+# ── shell 整合：cs t（終端限定切換）需要 wrapper 才能改目前 shell 的環境 ──
+# rc 檔不存在時直接建立（錯誤訊息與 README 都承諾「重跑 install.sh 會自動加入」）
+init_added=()
+if [ -f "$HOME/.bashrc" ] || command -v bash >/dev/null 2>&1; then
+    if [ ! -f "$HOME/.bashrc" ] || ! grep -q 'cs shell-init' "$HOME/.bashrc"; then
+        printf '\n# cs shell integration（cs t 終端限定切換）\ncommand -v cs >/dev/null 2>&1 && eval "$(cs shell-init bash)"\n' >> "$HOME/.bashrc"
+        init_added+=("~/.bashrc")
+    fi
+fi
+if [ -f "$HOME/.zshrc" ] || command -v zsh >/dev/null 2>&1; then
+    if [ ! -f "$HOME/.zshrc" ] || ! grep -q 'cs shell-init' "$HOME/.zshrc"; then
+        printf '\n# cs shell integration（cs t 終端限定切換）\ncommand -v cs >/dev/null 2>&1 && eval "$(cs shell-init zsh)"\n' >> "$HOME/.zshrc"
+        init_added+=("~/.zshrc")
+    fi
+fi
+if [ -d "$HOME/.config/fish" ] || command -v fish >/dev/null 2>&1; then
+    mkdir -p "$HOME/.config/fish"
+    fish_conf="$HOME/.config/fish/config.fish"
+    if [ ! -f "$fish_conf" ] || ! grep -q 'cs shell-init' "$fish_conf"; then
+        printf '\n# cs shell integration（cs t 終端限定切換）\ncommand -q cs; and cs shell-init fish | source\n' >> "$fish_conf"
+        init_added+=("~/.config/fish/config.fish")
+    fi
+fi
+if [ ${#init_added[@]} -gt 0 ]; then
+    echo "✔ 已把 shell 整合加進：${init_added[*]}（cs t 終端限定切換需要；含 claude wrapper）"
+fi
+
 echo "執行 cs 開始使用（第一次會請你確認 settings.json 路徑）"
 
 # ── 覆蓋後自動刷新目前的終端 ──────────────────────────────

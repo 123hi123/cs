@@ -35,6 +35,9 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 |---|---|
 | `cs` | 開啟 TUI：↑↓ 選擇、Enter 套用、`/` 搜尋、n 新增、e 編輯、u 更新自 env、d 刪除、r 還原、q 離開 |
 | `cs <名稱>` | 切換到指定 profile（支援模糊搜尋） |
+| `cs t <名稱>` | **只在目前終端**套用 profile（其他終端與全域設定不受影響） |
+| `cs t off` | 取消本終端的 profile，回到全域設定 |
+| `cs t` | 查看本終端目前套用的 profile |
 | `cs n <名稱>` | 建立新 profile（開啟貼上介面：Ctrl+S 解析預覽 → Enter 儲存） |
 | `cs e <名稱>` | 編輯 profile：帶入現有內容的編輯介面，Ctrl+S 預覽 → Enter 儲存 |
 | `cs u <名稱>` | 把 profile 更新成目前 settings.json env 的完整內容（重新快照），並列出差異 |
@@ -43,8 +46,18 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 | `cs ls` | 列出所有 profile，`●` 為使用中 |
 | `cs off` | 還原目前 profile 的變更，回到未套用狀態 |
 | `cs update` | 檢查 GitHub release，有新版就自動下載更新自己（Linux／Windows） |
+| `cs shell-init <bash\|zsh\|fish\|powershell>` | 輸出 `cs t` 所需的 shell 整合程式碼（install.sh 會自動加進 rc 檔） |
 
 第一次執行會請你確認 `settings.json` 的路徑（預設 `~/.claude/settings.json`，可自行輸入其他路徑），接著會問要不要把**目前的 env 設定存成一個具名 profile**（直接 Enter 跳過）——存了之後隨時可以一鍵切回這個原始狀態。
+
+## 終端限定切換（cs t）
+
+`cs <名稱>` 改的是 `settings.json`，所有終端都會吃到；`cs t <名稱>` 則**只影響目前這個終端**：
+
+- 原理：Claude Code 的 `--settings` 命令列設定優先序**高於** `~/.claude/settings.json`（而 shell 環境變數反而會被 settings.json 的 `env` 蓋過，所以單純 `export` 沒有用）。`cs t` 把 profile 寫成一個終端專屬的設定檔（Linux 放 `$XDG_RUNTIME_DIR/cs/`，重開機自動清），並由 shell 整合裝的 `claude` wrapper 在啟動時自動帶上 `--settings` 該檔。
+- 作用範圍由環境變數 `CS_TERM_SETTINGS` 決定——它只存在於執行過 `cs t` 的那個 shell，所以其他終端、全域設定完全不受影響；關掉終端就自動失效。
+- 需要 shell 整合（`cs` 與 `claude` 兩個 wrapper function）。install.sh／install.ps1 會自動加進 rc 檔；手動安裝：bash/zsh 加 `eval "$(cs shell-init bash)"`、fish 加 `cs shell-init fish | source`。
+- 限制：`--settings` 是合併語意，只能**覆寫**鍵、不能**移除**全域已存在的鍵——全域殘留的衝突鍵（如 `ANTHROPIC_BASE_URL`）若 profile 沒覆寫仍會生效，`cs t` 會逐鍵警告；需要移除請用全域切換搭配遮蔽。另外只有經 wrapper 啟動的 `claude` 會吃到終端 profile（絕大多數情況就是你在該終端打的 `claude`）。
 
 ## 安裝時的名稱衝突偵測
 

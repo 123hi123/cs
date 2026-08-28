@@ -3,6 +3,7 @@ mod conflicts;
 mod fuzzy;
 mod parser;
 mod switcher;
+mod terminal;
 mod tui;
 mod update;
 
@@ -12,7 +13,8 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 pub const RESERVED: &[&str] = &[
-    "ls", "n", "d", "r", "u", "e", "help", "off", "update", "-h", "--help", "-V", "--version",
+    "ls", "n", "d", "r", "u", "e", "t", "help", "off", "update", "shell-init", "-h", "--help",
+    "-V", "--version",
 ];
 
 fn main() {
@@ -35,6 +37,8 @@ fn run() -> Result<()> {
             return Ok(());
         }
         Some("update") => return update::cmd_update(),
+        // 每次 shell 啟動都會執行，config.json 損壞時也要能輸出 wrapper
+        Some("shell-init") => return terminal::cmd_shell_init(args.get(1).map(String::as_str)),
         _ => {}
     }
     let mut cfg = Config::load()?;
@@ -103,6 +107,9 @@ fn run() -> Result<()> {
             };
             cmd_rename(&mut cfg, &old, &new)
         }
+        // 不呼叫 ensure_init：終端模式不動 settings.json，且 emit 模式的
+        // stdout 會被 eval，不能跑首次設定的互動流程
+        Some("t") => terminal::cmd_terminal(&cfg, &args[1..]),
         Some("off") => {
             ensure_init(&mut cfg)?;
             let reverted = switcher::revert_active(&mut cfg)?;
@@ -130,6 +137,8 @@ fn print_usage() {
 用法:\n\
   cs              開啟 TUI（選擇並切換 profile）\n\
   cs <名稱>       切換到指定 profile（支援模糊搜尋，如 cs wk → work）\n\
+  cs t <名稱>     只在目前終端套用 profile（cs t off 取消、cs t 查看狀態）\n\
+  cs shell-init <bash|zsh|fish|powershell>  輸出 cs t 所需的 shell 整合程式碼\n\
   cs n <名稱>     建立新 profile（開啟貼上介面）\n\
   cs e <名稱>     編輯 profile（開啟編輯介面，改完預覽再儲存）\n\
   cs u <名稱>     把 profile 更新成目前 settings.json env 的內容\n\
@@ -141,7 +150,10 @@ fn print_usage() {
   cs help         顯示說明\n\n\
 切換原則：只改 profile 裡提到的鍵；上一個 profile 改過的鍵會還原回原始值，\n\
 其餘設定一律不動。切換時若偵測到殘留的衝突鍵（如舊的 ANTHROPIC_BASE_URL\n\
-對上新設的 CLAUDE_CODE_OAUTH_TOKEN），會詢問是否暫時遮蔽，切走時自動還原。"
+對上新設的 CLAUDE_CODE_OAUTH_TOKEN），會詢問是否暫時遮蔽，切走時自動還原。\n\n\
+終端模式：cs t 不動 settings.json，改用終端專屬設定檔 + `claude --settings`\n\
+注入（優先序高於 settings.json），只影響目前終端；需先安裝 shell 整合\n\
+（install.sh 會自動加，或手動 eval \"$(cs shell-init bash)\"）。"
     );
 }
 
@@ -330,6 +342,11 @@ fn cmd_ls(cfg: &Config) -> Result<()> {
     match &cfg.active {
         Some(a) => println!("\n使用中: {a}"),
         None => println!("\n使用中: （無）"),
+    }
+    if let Ok(p) = std::env::var(terminal::ENV_PROFILE) {
+        if !p.is_empty() {
+            println!("本終端 (cs t): {p}");
+        }
     }
     Ok(())
 }
