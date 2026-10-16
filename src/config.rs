@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 
 pub type Profile = IndexMap<String, String>;
 
+/// 兩個 profile 的鍵集合是否相同（不看順序）
+pub fn same_keys(a: &Profile, b: &Profile) -> bool {
+    a.len() == b.len() && a.keys().all(|k| b.contains_key(k))
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Config {
     /// Claude Code settings.json 的路徑，首次執行時由使用者確認

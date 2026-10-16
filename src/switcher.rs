@@ -189,7 +189,12 @@ pub fn update_profile_from_env(cfg: &mut Config, name: &str) -> Result<UpdateRep
                 report.removed.push((k.clone(), v.clone()));
             }
         }
+        let keys_changed = !crate::config::same_keys(profile, &fresh);
         *profile = fresh;
+        // 鍵集合變了，舊的遮蔽決定（以鍵名記錄）可能不再適用，重新詢問
+        if keys_changed {
+            c.masks.shift_remove(name);
+        }
         // 若 name 是使用中的 profile：env 本來就等於新內容，不重寫 settings；
         // applied 保留原記錄，切走時仍以套用前的原始值還原
         Ok(report)

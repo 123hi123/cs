@@ -25,8 +25,8 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
   "ANTHROPIC_CUSTOM_MODEL_OPTION": "fable",
   { "ANTHROPIC_BASE_URL": "http://localhost:8080" }
   ```
-  甚至整份 settings.json 貼進來也只會擷取 `env` 區塊。
-- **殘留衝突偵測**：切換時若 settings.json 殘留與新 profile 衝突的鍵（例如設定 `CLAUDE_CODE_OAUTH_TOKEN` 官方登入，但殘留舊的 `ANTHROPIC_BASE_URL` 指向本地 proxy，OAuth token 會被送去那個端點），會逐鍵說明衝突原因並詢問是否**遮蔽**——遮蔽的鍵在套用期間暫時移除，切走或 `cs off` 時自動還原。決定會記住，之後切換不再重複詢問。
+  甚至整份 settings.json 貼進來也只會擷取 `env` 區塊。從終端機或 TUI 複製時，過長的值（例如 token）常被硬換行切成兩行，cs 會自動接回並警告；預覽中有任何警告時要**按兩次 Enter** 才會儲存，憑證值也會標出長度，方便看出是否少了一段。
+- **殘留衝突偵測**：切換時若 settings.json 殘留與新 profile 衝突的鍵（例如設定 `CLAUDE_CODE_OAUTH_TOKEN` 官方登入，但殘留舊的 `ANTHROPIC_BASE_URL` 指向本地 proxy，OAuth token 會被送去那個端點；或 profile 只改了 `ANTHROPIC_BASE_URL` 沒設憑證，殘留的舊 token 會被送往新端點——這種情況按 Enter 預設保留，因為遮蔽等於拿掉唯一的憑證，正解是用 `cs e` 補上 token），會逐鍵說明衝突原因並詢問是否**遮蔽**——遮蔽的鍵在套用期間暫時移除，切走或 `cs off` 時自動還原。決定會記住，之後切換不再重複詢問。
 - **模糊搜尋**：`cs offi` → `official`、`cs wk` → `work`；多個候選時列出讓你選。TUI 內按 `/` 也可即時過濾。
 
 ## 用法
@@ -39,7 +39,7 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 | `cs t off` | 取消本終端的 profile，回到全域設定 |
 | `cs t` | 查看本終端目前套用的 profile |
 | `cs n <名稱>` | 建立新 profile（開啟貼上介面：Ctrl+S 解析預覽 → Enter 儲存） |
-| `cs e <名稱>` | 編輯 profile：帶入現有內容的編輯介面，Ctrl+S 預覽 → Enter 儲存 |
+| `cs e <名稱>` | 編輯 profile：帶入現有內容的編輯介面，Ctrl+S 預覽 → Enter 儲存；編輯的若是使用中的 profile，儲存後自動重新套用到 settings.json |
 | `cs u <名稱>` | 把 profile 更新成目前 settings.json env 的完整內容（重新快照），並列出差異 |
 | `cs d <名稱>` | 刪除 profile（若使用中會先還原其變更） |
 | `cs r <原名稱> <新名稱>` | 重新命名 profile（新名稱與現有 profile 衝突時取消） |
@@ -74,7 +74,7 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 - Profile 只儲存「要改的鍵值」，存放於 `~/.config/cs/config.json`（Windows 為 `%APPDATA%\cs\config.json`）。衝突鍵的遮蔽決定存於同檔的 `masks` 區塊，想改決定可直接編輯。
 - 套用 profile 時，工具會記下每個被蓋掉的鍵的原始值；之後切換或還原時，就把這些鍵寫回原始值（原本不存在的鍵則移除），再套用新 profile。
 - 寫入 settings.json 採「暫存檔 + rename」的原子寫入，不會寫壞檔案。
-- 敏感值（TOKEN／SECRET／PASSWORD）在畫面輸出時會遮蔽。
+- 敏感值（TOKEN／SECRET／PASSWORD）在畫面輸出時會遮蔽，只留頭尾 4 字並附上長度。
 
 ## 從原始碼安裝
 

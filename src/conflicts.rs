@@ -12,6 +12,8 @@ pub struct Conflict {
     pub reason: String,
     /// 殘留鍵目前的值（敏感值已遮蔽），供使用者判斷
     pub display_value: String,
+    /// 使用者直接按 Enter 時是否遮蔽
+    pub default_mask: bool,
 }
 
 const MODEL_KEYS: &[&str] = &[
@@ -31,11 +33,18 @@ const PROVIDER_FLAGS: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
+/// 規則的排除條件：(profile, 還原後的 env) → 成立時整條規則不適用
+type SkipIf = fn(&Profile, &Map<String, Value>) -> bool;
+
 struct Rule {
     triggers: &'static [&'static str],
     leftovers: &'static [&'static str],
     /// {t} 代入 trigger 鍵名、{k} 代入殘留鍵名
     reason: &'static str,
+    /// 成立時整條規則不適用
+    skip_if: Option<SkipIf>,
+    /// 直接按 Enter 時是否遮蔽；遮蔽會讓設定失效的規則預設保留
+    default_mask: bool,
 }
 
 /// 衝突規則表：profile 含 triggers 之一、env 殘留 leftovers 之一（且不在 profile 內）即成立。
@@ -45,16 +54,22 @@ const RULES: &[Rule] = &[
         triggers: &["CLAUDE_CODE_OAUTH_TOKEN"],
         leftovers: &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
         reason: "殘留的 {k} 會優先於 OAuth 登入，可能仍用舊憑證連線",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: &["CLAUDE_CODE_OAUTH_TOKEN"],
         leftovers: &["ANTHROPIC_BASE_URL"],
         reason: "殘留的 {k} 會把請求導向該端點，OAuth token 也會一併送給它",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: &["CLAUDE_CODE_OAUTH_TOKEN"],
         leftovers: MODEL_KEYS,
         reason: "殘留的自訂模型名稱在官方端點可能不存在",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: &[
@@ -65,33 +80,70 @@ const RULES: &[Rule] = &[
         ],
         leftovers: PROVIDER_FLAGS,
         reason: "殘留的 {k} 會改走該雲端供應商，profile 的 API 設定會被忽略",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: &["ANTHROPIC_BASE_URL"],
         leftovers: &["CLAUDE_CODE_OAUTH_TOKEN"],
         reason: "殘留的 OAuth token 可能被當作憑證送往 profile 指向的第三方端點",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: &["ANTHROPIC_API_KEY"],
         leftovers: &["ANTHROPIC_AUTH_TOKEN"],
         reason: "ANTHROPIC_AUTH_TOKEN 優先序高於 {t}，殘留時會用它認證而非 profile 設的 key",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: &["ANTHROPIC_AUTH_TOKEN"],
         leftovers: &["ANTHROPIC_API_KEY"],
         reason: "殘留的 {k} 雖優先序較低，但會在移除 {t} 後接手認證，容易連錯",
+        skip_if: None,
+        default_mask: true,
+    },
+    // 排在兩條憑證優先序規則之後：profile 有自己的憑證時，由上面那兩條說明真正的衝突
+    Rule {
+        triggers: &["ANTHROPIC_BASE_URL"],
+        leftovers: &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
+        reason: "profile 沒有設定憑證，殘留的 {k} 會被送往新端點，對方不認得就會 401；建議用 cs e 補上該端點的 token",
+        skip_if: Some(same_endpoint_or_cloud),
+        // 遮蔽等於拿掉唯一的憑證，預設保留
+        default_mask: false,
     },
     Rule {
         triggers: &["ANTHROPIC_BASE_URL"],
         leftovers: MODEL_KEYS,
         reason: "殘留的模型名稱可能不適用於 profile 指向的新端點",
+        skip_if: None,
+        default_mask: true,
     },
     Rule {
         triggers: PROVIDER_FLAGS,
         leftovers: PROVIDER_FLAGS,
         reason: "多個雲端供應商旗標同時存在時只有一個生效，殘留的 {k} 可能蓋過 {t}",
+        skip_if: None,
+        default_mask: true,
     },
 ];
+
+/// 端點沒變（殘留的憑證本來就是給它用的），或改走雲端供應商（不用這些憑證）
+fn same_endpoint_or_cloud(profile: &Profile, env: &Map<String, Value>) -> bool {
+    if PROVIDER_FLAGS.iter().any(|f| profile.contains_key(*f)) {
+        return true;
+    }
+    let norm = |u: &str| u.trim().trim_end_matches('/').to_string();
+    // env 沒設 BASE_URL 時，Claude Code 連的就是官方端點
+    let current = env
+        .get("ANTHROPIC_BASE_URL")
+        .map(value_str)
+        .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+    profile
+        .get("ANTHROPIC_BASE_URL")
+        .is_some_and(|p| norm(p) == norm(&current))
+}
 
 fn value_str(v: &Value) -> String {
     match v {
@@ -107,6 +159,9 @@ pub fn find(profile: &Profile, env: &Map<String, Value>) -> Vec<Conflict> {
         let Some(trigger) = rule.triggers.iter().find(|t| profile.contains_key(**t)) else {
             continue;
         };
+        if rule.skip_if.is_some_and(|skip| skip(profile, env)) {
+            continue;
+        }
         for k in rule.leftovers {
             if profile.contains_key(*k) {
                 continue;
@@ -121,6 +176,7 @@ pub fn find(profile: &Profile, env: &Map<String, Value>) -> Vec<Conflict> {
                 trigger: (*trigger).to_string(),
                 reason: rule.reason.replace("{t}", trigger).replace("{k}", k),
                 display_value: crate::mask_value(k, &display),
+                default_mask: rule.default_mask,
             });
         }
     }
@@ -237,6 +293,75 @@ mod tests {
         let c = find(&p, &e);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].key, "CLAUDE_CODE_USE_VERTEX");
+    }
+
+    #[test]
+    fn base_url_without_credential_flags_leftover_token() {
+        // profile 只改端點：殘留的舊憑證會被送去新端點
+        let p = profile(&[("ANTHROPIC_BASE_URL", "http://127.0.0.1:8787")]);
+        let e = env(&[
+            ("ANTHROPIC_AUTH_TOKEN", "sk-old"),
+            ("ANTHROPIC_API_KEY", "sk-k"),
+        ]);
+        let keys: Vec<String> = find(&p, &e).into_iter().map(|c| c.key).collect();
+        assert_eq!(keys, ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]);
+    }
+
+    #[test]
+    fn base_url_rule_defaults_to_keep() {
+        let p = profile(&[("ANTHROPIC_BASE_URL", "http://127.0.0.1:8787")]);
+        let e = env(&[("ANTHROPIC_AUTH_TOKEN", "sk-old")]);
+        assert!(!find(&p, &e)[0].default_mask);
+    }
+
+    #[test]
+    fn same_endpoint_not_flagged() {
+        let p = profile(&[
+            ("ANTHROPIC_BASE_URL", "https://relay-a.example/"),
+            ("ANTHROPIC_MODEL", "claude-opus-5"),
+        ]);
+        let e = env(&[
+            ("ANTHROPIC_BASE_URL", "https://relay-a.example"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-a"),
+        ]);
+        assert!(find(&p, &e).is_empty());
+    }
+
+    #[test]
+    fn own_credential_keeps_precedence_reason() {
+        let p = profile(&[("ANTHROPIC_BASE_URL", "http://p"), ("ANTHROPIC_API_KEY", "sk-new")]);
+        let e = env(&[("ANTHROPIC_AUTH_TOKEN", "sk-old")]);
+        let c = find(&p, &e);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].trigger, "ANTHROPIC_API_KEY");
+        assert!(c[0].default_mask);
+        let p = profile(&[("ANTHROPIC_BASE_URL", "http://p"), ("ANTHROPIC_AUTH_TOKEN", "sk-new")]);
+        let e = env(&[("ANTHROPIC_API_KEY", "sk-old")]);
+        assert_eq!(find(&p, &e)[0].trigger, "ANTHROPIC_AUTH_TOKEN");
+    }
+
+    #[test]
+    fn official_endpoint_without_env_base_url_not_flagged() {
+        let p = profile(&[("ANTHROPIC_BASE_URL", "https://api.anthropic.com/")]);
+        let e = env(&[("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        assert!(find(&p, &e).is_empty());
+    }
+
+    #[test]
+    fn cloud_provider_profile_not_flagged() {
+        let p = profile(&[("ANTHROPIC_BASE_URL", "http://p"), ("CLAUDE_CODE_USE_BEDROCK", "1")]);
+        let e = env(&[("ANTHROPIC_AUTH_TOKEN", "sk-old")]);
+        assert!(find(&p, &e).iter().all(|c| c.key != "ANTHROPIC_AUTH_TOKEN"));
+    }
+
+    #[test]
+    fn base_url_with_own_token_no_conflict() {
+        let p = profile(&[
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:8787"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-new"),
+        ]);
+        let e = env(&[("ANTHROPIC_AUTH_TOKEN", "sk-old")]);
+        assert!(find(&p, &e).is_empty());
     }
 
     #[test]

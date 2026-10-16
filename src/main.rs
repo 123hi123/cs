@@ -88,7 +88,20 @@ fn run() -> Result<()> {
                 .cloned()
                 .context("用法: cs e <名稱>（開啟編輯介面修改 profile）")?;
             let name = fuzzy::resolve(&cfg, &name)?;
-            tui::run_edit(cfg, name)
+            if !tui::run_edit(cfg, name.clone())? {
+                return Ok(());
+            }
+            // 編輯只會存進 config.json；使用中的 profile 要重新套用，settings.json 才會跟上
+            let mut cfg = Config::load()?;
+            if cfg.active.as_deref() == Some(name.as_str()) {
+                ensure_init(&mut cfg)?;
+                println!("'{name}' 是使用中的 profile，重新套用到 settings.json：");
+                cmd_switch(&mut cfg, &name)?;
+            }
+            if std::env::var(terminal::ENV_PROFILE).is_ok_and(|p| p == name) {
+                println!("⚠ 本終端以 cs t 套用的 '{name}' 仍是舊內容，執行 cs t {name} 重新套用");
+            }
+            Ok(())
         }
         Some("r") => {
             let (old, new) = match (args.get(1), args.get(2)) {
@@ -140,7 +153,7 @@ fn print_usage() {
   cs t <名稱>     只在目前終端套用 profile（cs t off 取消、cs t 查看狀態）\n\
   cs shell-init <bash|zsh|fish|powershell>  輸出 cs t 所需的 shell 整合程式碼\n\
   cs n <名稱>     建立新 profile（開啟貼上介面）\n\
-  cs e <名稱>     編輯 profile（開啟編輯介面，改完預覽再儲存）\n\
+  cs e <名稱>     編輯 profile（開啟編輯介面，改完預覽再儲存；使用中的 profile 會自動重新套用）\n\
   cs u <名稱>     把 profile 更新成目前 settings.json env 的內容\n\
   cs d <名稱>     刪除 profile\n\
   cs r <原名稱> <新名稱>  重新命名 profile（新名稱與現有 profile 衝突時取消）\n\
@@ -390,12 +403,17 @@ fn ask_conflicts(cfg: &mut Config, name: &str) -> Result<()> {
         println!();
         println!("  {} = {}", c.key, c.display_value);
         println!("  衝突：{}（profile 內含 {}）", c.reason, c.trigger);
-        print!("  要遮蔽它嗎？遮蔽=套用時暫時移除，切走自動還原 (Y/n) ");
+        let choices = if c.default_mask { "(Y/n)" } else { "(y/N)" };
+        print!("  要遮蔽它嗎？遮蔽=套用時暫時移除，切走自動還原 {choices} ");
         io::stdout().flush()?;
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;
-        let ans = line.trim().to_ascii_lowercase();
-        decisions.push((c.key.clone(), ans != "n" && ans != "no"));
+        let mask = match line.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => true,
+            "n" | "no" => false,
+            _ => c.default_mask,
+        };
+        decisions.push((c.key.clone(), mask));
     }
     let (updated, ()) = Config::update(|c| {
         let m = c.masks.entry(name.to_string()).or_default();
@@ -495,20 +513,24 @@ fn cmd_rename(cfg: &mut Config, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
-/// 含敏感字樣的值在輸出時遮蔽：長值留頭尾指紋，短值一律 ***
-pub fn mask_value(key: &str, value: &str) -> String {
+/// 鍵名含敏感字樣（值是憑證）
+pub fn is_sensitive_key(key: &str) -> bool {
     let k = key.to_ascii_uppercase();
-    let sensitive = ["TOKEN", "SECRET", "PASSWORD", "KEY", "CREDENTIAL"]
+    ["TOKEN", "SECRET", "PASSWORD", "KEY", "CREDENTIAL"]
         .iter()
-        .any(|p| k.contains(p));
-    if !sensitive {
+        .any(|p| k.contains(p))
+}
+
+/// 含敏感字樣的值在輸出時遮蔽：長值留頭尾指紋並附長度（方便看出被截斷），短值一律 ***
+pub fn mask_value(key: &str, value: &str) -> String {
+    if !is_sensitive_key(key) {
         return value.to_string();
     }
     let chars: Vec<char> = value.chars().collect();
     if chars.len() > 16 {
         let head: String = chars[..4].iter().collect();
         let tail: String = chars[chars.len() - 4..].iter().collect();
-        format!("{head}…{tail}")
+        format!("{head}…{tail}（{} 字元）", chars.len())
     } else {
         "***".to_string()
     }
