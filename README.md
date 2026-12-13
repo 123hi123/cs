@@ -38,6 +38,7 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 | `cs t <名稱>` | **只在目前終端**套用 profile（其他終端與全域設定不受影響） |
 | `cs t off` | 取消本終端的 profile，回到全域設定 |
 | `cs t` | 查看本終端目前套用的 profile |
+| `cs token [<token>]` | 在**目前終端** `export CLAUDE_CODE_OAUTH_TOKEN=<token>`；省略 token 會提示貼上（貼上後按 Enter） |
 | `cs n <名稱>` | 建立新 profile（開啟貼上介面：Ctrl+S 解析預覽 → Enter 儲存） |
 | `cs e <名稱>` | 編輯 profile：帶入現有內容的編輯介面，Ctrl+S 預覽 → Enter 儲存；編輯的若是使用中的 profile，儲存後自動重新套用到 settings.json |
 | `cs u <名稱>` | 把 profile 更新成目前 settings.json env 的完整內容（重新快照），並列出差異 |
@@ -46,7 +47,7 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 | `cs ls` | 列出所有 profile，`●` 為使用中 |
 | `cs off` | 還原目前 profile 的變更，回到未套用狀態 |
 | `cs update` | 檢查 GitHub release，有新版就自動下載更新自己（Linux／Windows） |
-| `cs shell-init <bash\|zsh\|fish\|powershell>` | 輸出 `cs t` 所需的 shell 整合程式碼（install.sh 會自動加進 rc 檔） |
+| `cs shell-init <bash\|zsh\|fish\|powershell>` | 輸出 `cs t`／`cs token` 所需的 shell 整合程式碼（install.sh 會自動加進 rc 檔） |
 
 第一次執行會請你確認 `settings.json` 的路徑（預設 `~/.claude/settings.json`，可自行輸入其他路徑），接著會問要不要把**目前的 env 設定存成一個具名 profile**（直接 Enter 跳過）——存了之後隨時可以一鍵切回這個原始狀態。
 
@@ -58,6 +59,16 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 - 作用範圍由環境變數 `CS_TERM_SETTINGS` 決定——它只存在於執行過 `cs t` 的那個 shell，所以其他終端、全域設定完全不受影響；關掉終端就自動失效。
 - 需要 shell 整合（`cs` 與 `claude` 兩個 wrapper function）。install.sh／install.ps1 會自動加進 rc 檔；手動安裝：bash/zsh 加 `eval "$(cs shell-init bash)"`、fish 加 `cs shell-init fish | source`。
 - 限制：`--settings` 是合併語意，只能**覆寫**鍵、不能**移除**全域已存在的鍵——全域殘留的衝突鍵（如 `ANTHROPIC_BASE_URL`）若 profile 沒覆寫仍會生效，`cs t` 會逐鍵警告；需要移除請用全域切換搭配遮蔽。另外只有經 wrapper 啟動的 `claude` 會吃到終端 profile（絕大多數情況就是你在該終端打的 `claude`）。
+
+## 快速設定 OAuth token（cs token）
+
+`cs token <token>` 等同在目前終端執行 `export CLAUDE_CODE_OAUTH_TOKEN="<token>"`（fish／PowerShell 會用各自的語法），省得每次打那一長串變數名：
+
+- **不帶參數就用貼的**：`cs token` 會提示貼上，貼完按 Enter。輸入不會顯示在畫面上（只顯示字元數），token 也不會留在 shell history。
+- **怎麼貼都行**：從終端機或 TUI 複製時被硬換行切成多行的 token 會自動接回並提醒確認長度；貼整行 `export CLAUDE_CODE_OAUTH_TOKEN="…"` 或 JSON 片段 `"CLAUDE_CODE_OAUTH_TOKEN": "…",` 也能取出 token。
+- 只影響目前這個終端（與它啟動的程式），關掉終端就失效；不會寫入 settings.json 或任何檔案。也可以從 stdin 讀：`cs token < token.txt`。
+- 與 `cs t` 一樣需要 shell 整合。用 `cs update` 從舊版升級後，要開新終端讓 wrapper 更新才認得 `cs token`。
+- 限制：settings.json 的 `env` 優先於 shell 環境變數。全域設定裡若有同名鍵或衝突鍵（例如套用中的 proxy profile 設了 `ANTHROPIC_AUTH_TOKEN`／`ANTHROPIC_BASE_URL`），這個 token 不會被採用，`cs token` 會逐鍵警告——先 `cs off`，或切到不含這些鍵的 profile。
 
 ## 安裝時的名稱衝突偵測
 

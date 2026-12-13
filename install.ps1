@@ -46,16 +46,16 @@ if (($userPath -split ";") -notcontains $BinDir) {
     Write-Host "✔ 已把 $BinDir 加進使用者 PATH"
 }
 
-# shell 整合：cs t（終端限定切換）需要 wrapper 才能改目前 session 的環境。
+# shell 整合：cs t（終端限定切換）、cs token 需要 wrapper 才能改目前 session 的環境。
 # 同時寫進 Windows PowerShell 5.1 與 pwsh 7 的 profile（兩者是不同檔案），
 # 內容保持純 ASCII：PS 5.1 的 Add-Content 預設 ANSI 編碼，中文會寫壞。
 $Docs = [Environment]::GetFolderPath("MyDocuments")
-$InitBlock = "`n# cs shell-init integration (cs t terminal-scoped switching)`nif (Get-Command cs -CommandType Application -ErrorAction SilentlyContinue) { cs shell-init powershell | Out-String | Invoke-Expression }"
+$InitBlock = "`n# cs shell-init integration (cs t terminal-scoped switching, cs token)`nif (Get-Command cs -CommandType Application -ErrorAction SilentlyContinue) { cs shell-init powershell | Out-String | Invoke-Expression }"
 foreach ($Pf in @((Join-Path $Docs "WindowsPowerShell\profile.ps1"), (Join-Path $Docs "PowerShell\profile.ps1"))) {
     New-Item -ItemType Directory -Force -Path (Split-Path $Pf) | Out-Null
     if (-not (Test-Path $Pf) -or -not (Select-String -Path $Pf -Pattern 'cs shell-init' -Quiet)) {
         Add-Content -Path $Pf -Value $InitBlock
-        Write-Host "✔ 已把 shell 整合加進 $Pf（cs t 終端限定切換需要；含 claude wrapper）"
+        Write-Host "✔ 已把 shell 整合加進 $Pf（cs t 終端限定切換、cs token 需要；含 claude wrapper）"
     }
 }
 

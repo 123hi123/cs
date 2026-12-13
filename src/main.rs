@@ -4,6 +4,7 @@ mod fuzzy;
 mod parser;
 mod switcher;
 mod terminal;
+mod token;
 mod tui;
 mod update;
 
@@ -13,8 +14,8 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 pub const RESERVED: &[&str] = &[
-    "ls", "n", "d", "r", "u", "e", "t", "help", "off", "update", "shell-init", "-h", "--help",
-    "-V", "--version",
+    "ls", "n", "d", "r", "u", "e", "t", "token", "help", "off", "update", "shell-init", "-h",
+    "--help", "-V", "--version",
 ];
 
 fn main() {
@@ -39,6 +40,9 @@ fn run() -> Result<()> {
         Some("update") => return update::cmd_update(),
         // 每次 shell 啟動都會執行，config.json 損壞時也要能輸出 wrapper
         Some("shell-init") => return terminal::cmd_shell_init(args.get(1).map(String::as_str)),
+        // 只是 export 一個環境變數，不依賴 config（config.json 損壞時也要能用），
+        // 且 emit 模式的 stdout 會被 eval，不能跑首次設定的互動流程
+        Some("token") => return token::cmd_token(&args[1..]),
         _ => {}
     }
     let mut cfg = Config::load()?;
@@ -151,7 +155,8 @@ fn print_usage() {
   cs              開啟 TUI（選擇並切換 profile）\n\
   cs <名稱>       切換到指定 profile（支援模糊搜尋，如 cs wk → work）\n\
   cs t <名稱>     只在目前終端套用 profile（cs t off 取消、cs t 查看狀態）\n\
-  cs shell-init <bash|zsh|fish|powershell>  輸出 cs t 所需的 shell 整合程式碼\n\
+  cs token [<token>]  在目前終端 export CLAUDE_CODE_OAUTH_TOKEN（省略 token 會提示貼上）\n\
+  cs shell-init <bash|zsh|fish|powershell>  輸出 cs t／cs token 所需的 shell 整合程式碼\n\
   cs n <名稱>     建立新 profile（開啟貼上介面）\n\
   cs e <名稱>     編輯 profile（開啟編輯介面，改完預覽再儲存；使用中的 profile 會自動重新套用）\n\
   cs u <名稱>     把 profile 更新成目前 settings.json env 的內容\n\

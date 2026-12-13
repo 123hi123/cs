@@ -17,7 +17,7 @@ pub const ENV_PROFILE: &str = "CS_TERM_PROFILE";
 
 #[derive(Clone, Copy, PartialEq)]
 #[allow(clippy::enum_variant_names)]
-enum Shell {
+pub(crate) enum Shell {
     Posix,
     Fish,
     PowerShell,
@@ -32,7 +32,29 @@ impl Shell {
             _ => None,
         }
     }
+
+    /// 在目前 shell 設定（並匯出）環境變數的一行 shell 碼，值一律單引號跳脫
+    pub(crate) fn export_line(self, key: &str, value: &str) -> String {
+        match self {
+            Shell::Posix => format!("export {key}={}", sq_posix(value)),
+            Shell::Fish => format!("set -gx {key} {}", sq_fish(value)),
+            Shell::PowerShell => format!("$env:{key} = {}", sq_ps(value)),
+        }
+    }
 }
+
+/// wrapper 帶入的 `--emit <shell>`：取出並解析其值
+pub(crate) fn parse_emit(value: Option<&String>) -> Result<Shell> {
+    let v = value.context("--emit 需要指定 shell（posix|fish|powershell）")?;
+    Shell::parse(v).with_context(|| format!("不支援的 shell '{v}'（posix|fish|powershell）"))
+}
+
+/// 沒有 shell 整合時的安裝指引（cs t、cs token 共用）
+pub(crate) const INTEGRATION_HELP: &str = "\
+請把下面一行加進 shell 設定檔後開新終端（重跑 install.sh 會自動加入）：\n\
+\x20 bash/zsh:   eval \"$(cs shell-init bash)\"\n\
+\x20 fish:       cs shell-init fish | source\n\
+\x20 PowerShell: cs.exe shell-init powershell | Out-String | Invoke-Expression";
 
 pub fn cmd_terminal(cfg: &Config, args: &[String]) -> Result<()> {
     let mut name: Option<String> = None;
@@ -40,15 +62,7 @@ pub fn cmd_terminal(cfg: &Config, args: &[String]) -> Result<()> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--emit" => {
-                let v = it
-                    .next()
-                    .context("--emit 需要指定 shell（posix|fish|powershell）")?;
-                emit = Some(
-                    Shell::parse(v)
-                        .with_context(|| format!("不支援的 shell '{v}'（posix|fish|powershell）"))?,
-                );
-            }
+            "--emit" => emit = Some(parse_emit(it.next())?),
             s if s.starts_with('-') => bail!("未知參數 '{s}'（用法: cs t [<名稱>|off]）"),
             s => {
                 if name.is_some() {
@@ -60,13 +74,9 @@ pub fn cmd_terminal(cfg: &Config, args: &[String]) -> Result<()> {
     }
     match (name.as_deref(), emit) {
         (None, _) => show(cfg),
-        (Some(_), None) => bail!(
-            "cs t 需要 shell 整合才能修改目前終端的環境。\n\
-             請把下面一行加進 shell 設定檔後開新終端（重跑 install.sh 會自動加入）：\n\
-             \x20 bash/zsh:   eval \"$(cs shell-init bash)\"\n\
-             \x20 fish:       cs shell-init fish | source\n\
-             \x20 PowerShell: cs.exe shell-init powershell | Out-String | Invoke-Expression"
-        ),
+        (Some(_), None) => {
+            bail!("cs t 需要 shell 整合才能修改目前終端的環境。\n{INTEGRATION_HELP}")
+        }
         (Some("off"), Some(sh)) => off(sh),
         (Some(query), Some(sh)) => apply(cfg, query, sh),
     }
@@ -137,20 +147,8 @@ fn apply(cfg: &Config, query: &str, sh: Shell) -> Result<()> {
     atomic_write(&file, &text)?;
 
     let path_str = file.to_string_lossy();
-    match sh {
-        Shell::Posix => {
-            println!("export {ENV_SETTINGS}={}", sq_posix(&path_str));
-            println!("export {ENV_PROFILE}={}", sq_posix(&name));
-        }
-        Shell::Fish => {
-            println!("set -gx {ENV_SETTINGS} {}", sq_fish(&path_str));
-            println!("set -gx {ENV_PROFILE} {}", sq_fish(&name));
-        }
-        Shell::PowerShell => {
-            println!("$env:{ENV_SETTINGS} = {}", sq_ps(&path_str));
-            println!("$env:{ENV_PROFILE} = {}", sq_ps(&name));
-        }
-    }
+    println!("{}", sh.export_line(ENV_SETTINGS, &path_str));
+    println!("{}", sh.export_line(ENV_PROFILE, &name));
 
     eprintln!("✔ 已在本終端套用 '{name}'（{} 項，只影響這個終端啟動的 claude）", profile.len());
     for (k, v) in &profile {
@@ -324,8 +322,8 @@ fn sq_ps(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// cs shell-init <shell>：輸出 wrapper。cs() 攔截 `cs t` 把 emit 的碼 eval 進
-/// 目前 shell；claude() 在 CS_TERM_SETTINGS 存在時以 --settings 注入
+/// cs shell-init <shell>：輸出 wrapper。cs() 攔截 `cs t`、`cs token` 把 emit 的碼
+/// eval 進目前 shell；claude() 在 CS_TERM_SETTINGS 存在時以 --settings 注入
 /// （命令列設定優先序高於 ~/.claude/settings.json）。
 pub fn cmd_shell_init(shell: Option<&str>) -> Result<()> {
     let sh = shell
@@ -347,13 +345,14 @@ pub fn cmd_shell_init(shell: Option<&str>) -> Result<()> {
 const POSIX_INIT: &str = r#"# cs shell integration（由 `cs shell-init bash` 產生）
 # 不用 local/typeset：dash 沒有 typeset、ksh93 沒有 local，全域變數 + unset 最可攜
 cs() {
-  if [ "${1:-}" = "t" ]; then
+  if [ "${1:-}" = "t" ] || [ "${1:-}" = "token" ]; then
+    __cs_sub="$1"
     shift
-    if __cs_code="$(command cs t --emit posix "$@")"; then
+    if __cs_code="$(command cs "$__cs_sub" --emit posix "$@")"; then
       eval "$__cs_code"
-      unset __cs_code
+      unset __cs_code __cs_sub
     else
-      unset __cs_code
+      unset __cs_code __cs_sub
       return 1
     fi
   else
@@ -371,9 +370,12 @@ claude() {
 
 const FISH_INIT: &str = r#"# cs shell integration（由 `cs shell-init fish` 產生）
 function cs
-    if test (count $argv) -ge 1; and test "$argv[1]" = t
+    if test (count $argv) -ge 1; and contains -- "$argv[1]" t token
+        set -l sub $argv[1]
         set -e argv[1]
-        command cs t --emit fish $argv | source
+        command cs $sub --emit fish $argv | source
+        # 管線的狀態碼是 source 的；cs 失敗（取消、找不到 profile）時要照實回傳
+        return $pipestatus[1]
     else
         command cs $argv
     end
@@ -392,9 +394,9 @@ function cs {
     $bin = Get-Command cs -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if (-not $bin) { Write-Error "找不到 cs 執行檔"; return }
-    if ($args.Count -ge 1 -and $args[0] -ceq 't') {
+    if ($args.Count -ge 1 -and ($args[0] -ceq 't' -or $args[0] -ceq 'token')) {
         $rest = @($args | Select-Object -Skip 1)
-        $code = & $bin.Source t --emit powershell @rest
+        $code = & $bin.Source $args[0] --emit powershell @rest
         if ($LASTEXITCODE -eq 0 -and $code) { Invoke-Expression (($code | Out-String)) }
     } else {
         & $bin.Source @args
@@ -421,6 +423,21 @@ mod tests {
         assert_eq!(sq_posix("a'b"), "'a'\\''b'");
         assert_eq!(sq_fish("a'b\\c"), "'a\\'b\\\\c'");
         assert_eq!(sq_ps("a'b"), "'a''b'");
+    }
+
+    #[test]
+    fn export_line_per_shell() {
+        assert_eq!(Shell::Posix.export_line("K", "a'b"), "export K='a'\\''b'");
+        assert_eq!(Shell::Fish.export_line("K", "a'b"), "set -gx K 'a\\'b'");
+        assert_eq!(Shell::PowerShell.export_line("K", "a'b"), "$env:K = 'a''b'");
+    }
+
+    #[test]
+    fn wrappers_intercept_token() {
+        // cs token 與 cs t 一樣得經 wrapper eval，三種 shell 的 wrapper 都要攔截它
+        assert!(POSIX_INIT.contains(r#"= "token" ]"#));
+        assert!(FISH_INIT.contains("t token"));
+        assert!(PS_INIT.contains("-ceq 'token'"));
     }
 
     #[test]
