@@ -58,6 +58,7 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 - 原理：Claude Code 的 `--settings` 命令列設定優先序**高於** `~/.claude/settings.json`（而 shell 環境變數反而會被 settings.json 的 `env` 蓋過，所以單純 `export` 沒有用）。`cs t` 把 profile 寫成一個終端專屬的設定檔（Linux 放 `$XDG_RUNTIME_DIR/cs/`，重開機自動清），並由 shell 整合裝的 `claude` wrapper 在啟動時自動帶上 `--settings` 該檔。
 - 作用範圍由環境變數 `CS_TERM_SETTINGS` 決定——它只存在於執行過 `cs t` 的那個 shell，所以其他終端、全域設定完全不受影響；關掉終端就自動失效。
 - 需要 shell 整合（`cs` 與 `claude` 兩個 wrapper function）。install.sh／install.ps1 會自動加進 rc 檔；手動安裝：bash/zsh 加 `eval "$(cs shell-init bash)"`、fish 加 `cs shell-init fish | source`。
+- **沒裝過也不用手動處理**（例如一路用 `cs update` 升級上來、從沒跑過新版 install.sh）：第一次執行 `cs t <名稱>`／`cs token` 時，cs 會自動把那一行加到你**正在用的那個 shell** 的 rc 檔結尾（bash `~/.bashrc`、zsh `~/.zshrc` 或 `$ZDOTDIR/.zshrc`、fish `config.fish`），並提示開新終端（或 `exec zsh`）——已經在跑的 shell 不會重讀 rc 檔，所以這一次要重開，之後就直接能用。rc 檔已經有 `cs shell-init` 就不會再加；從腳本呼叫、輸出不是終端、或不認得的 shell（以及 Windows）不會動任何檔案，只顯示手動指引。
 - 限制：`--settings` 是合併語意，只能**覆寫**鍵、不能**移除**全域已存在的鍵——全域殘留的衝突鍵（如 `ANTHROPIC_BASE_URL`）若 profile 沒覆寫仍會生效，`cs t` 會逐鍵警告；需要移除請用全域切換搭配遮蔽。另外只有經 wrapper 啟動的 `claude` 會吃到終端 profile（絕大多數情況就是你在該終端打的 `claude`）。
 
 ## 快速設定 OAuth token（cs token）
@@ -67,7 +68,7 @@ irm https://raw.githubusercontent.com/123hi123/cs/main/install.ps1 | iex
 - **不帶參數就用貼的**：`cs token` 會提示貼上，貼完按 Enter。輸入不會顯示在畫面上（只顯示字元數），token 也不會留在 shell history。
 - **怎麼貼都行**：從終端機或 TUI 複製時被硬換行切成多行的 token 會自動接回並提醒確認長度；貼整行 `export CLAUDE_CODE_OAUTH_TOKEN="…"` 或 JSON 片段 `"CLAUDE_CODE_OAUTH_TOKEN": "…",` 也能取出 token。
 - 只影響目前這個終端（與它啟動的程式），關掉終端就失效；不會寫入 settings.json 或任何檔案。也可以從 stdin 讀：`cs token < token.txt`。
-- 與 `cs t` 一樣需要 shell 整合。用 `cs update` 從舊版升級後，要開新終端讓 wrapper 更新才認得 `cs token`。
+- 與 `cs t` 一樣靠 shell 整合運作（沒裝過會自動加進 rc 檔，見上一節）。用 `cs update` 從舊版升級後，要開新終端讓 wrapper 更新才認得 `cs token`。
 - 限制：settings.json 的 `env` 優先於 shell 環境變數。全域設定裡若有同名鍵或衝突鍵（例如套用中的 proxy profile 設了 `ANTHROPIC_AUTH_TOKEN`／`ANTHROPIC_BASE_URL`），這個 token 不會被採用，`cs token` 會逐鍵警告——先 `cs off`，或切到不含這些鍵的 profile。
 
 ## 安裝時的名稱衝突偵測

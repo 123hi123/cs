@@ -35,12 +35,7 @@ pub fn cmd_token(args: &[String]) -> Result<()> {
     }
     // 先檢查再提示：沒有 wrapper 時問了 token 也設定不進目前的 shell
     let Some(sh) = emit else {
-        bail!(
-            "cs token 需要 shell 整合才能修改目前終端的環境。\n\
-             已裝過整合：開新終端即可（cs token 是新指令，這個終端載入的還是舊版 wrapper）。\n\
-             還沒裝過：{}",
-            terminal::INTEGRATION_HELP
-        );
+        return Err(crate::integration::missing_wrapper("cs token"));
     };
     // config 只用來給提示，讀不到（損壞）也不影響設定 token
     let cfg = Config::load().ok();

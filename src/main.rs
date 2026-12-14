@@ -1,6 +1,7 @@
 mod config;
 mod conflicts;
 mod fuzzy;
+mod integration;
 mod parser;
 mod switcher;
 mod terminal;
@@ -170,8 +171,9 @@ fn print_usage() {
 其餘設定一律不動。切換時若偵測到殘留的衝突鍵（如舊的 ANTHROPIC_BASE_URL\n\
 對上新設的 CLAUDE_CODE_OAUTH_TOKEN），會詢問是否暫時遮蔽，切走時自動還原。\n\n\
 終端模式：cs t 不動 settings.json，改用終端專屬設定檔 + `claude --settings`\n\
-注入（優先序高於 settings.json），只影響目前終端；需先安裝 shell 整合\n\
-（install.sh 會自動加，或手動 eval \"$(cs shell-init bash)\"）。"
+注入（優先序高於 settings.json），只影響目前終端。cs t、cs token 都靠 shell 整合\n\
+運作：install.sh 會自動加進 rc 檔；沒有的話第一次執行時 cs 會自己加\n\
+（bash/zsh/fish），開新終端即可。"
     );
 }
 

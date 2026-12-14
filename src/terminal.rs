@@ -6,6 +6,7 @@
 //! 子行程改不了父 shell 的環境，所以 `cs t` 需要 shell 整合：
 //! wrapper 攔截 `cs t ...`，把本模組經 --emit 印到 stdout 的 shell 碼 eval 進
 //! 目前 shell。emit 模式下 stdout 只能輸出 shell 碼，人看的訊息一律走 stderr。
+//! 目前的 shell 沒有 wrapper 時的處理（自動加進 rc 檔）在 integration 模組。
 
 use crate::config::{atomic_write, Config};
 use anyhow::{bail, Context, Result};
@@ -49,13 +50,6 @@ pub(crate) fn parse_emit(value: Option<&String>) -> Result<Shell> {
     Shell::parse(v).with_context(|| format!("不支援的 shell '{v}'（posix|fish|powershell）"))
 }
 
-/// 沒有 shell 整合時的安裝指引（cs t、cs token 共用）
-pub(crate) const INTEGRATION_HELP: &str = "\
-請把下面一行加進 shell 設定檔後開新終端（重跑 install.sh 會自動加入）：\n\
-\x20 bash/zsh:   eval \"$(cs shell-init bash)\"\n\
-\x20 fish:       cs shell-init fish | source\n\
-\x20 PowerShell: cs.exe shell-init powershell | Out-String | Invoke-Expression";
-
 pub fn cmd_terminal(cfg: &Config, args: &[String]) -> Result<()> {
     let mut name: Option<String> = None;
     let mut emit: Option<Shell> = None;
@@ -74,9 +68,7 @@ pub fn cmd_terminal(cfg: &Config, args: &[String]) -> Result<()> {
     }
     match (name.as_deref(), emit) {
         (None, _) => show(cfg),
-        (Some(_), None) => {
-            bail!("cs t 需要 shell 整合才能修改目前終端的環境。\n{INTEGRATION_HELP}")
-        }
+        (Some(_), None) => Err(crate::integration::missing_wrapper("cs t")),
         (Some("off"), Some(sh)) => off(sh),
         (Some(query), Some(sh)) => apply(cfg, query, sh),
     }
